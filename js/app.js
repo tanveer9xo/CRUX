@@ -16,6 +16,9 @@ import * as bills from './views/bills.js';
 import * as income from './views/income.js';
 import * as month from './views/month.js';
 import * as settings from './views/settings.js';
+import * as networth from './views/networth.js';
+import * as year from './views/year.js';
+import * as people from './views/people.js';
 
 applyTheme(); // boot.js already set it before paint; this keeps the theme-color meta and data attributes in step
 watchSystemTheme(() => refresh());
@@ -32,6 +35,9 @@ register('/bills', bills);
 register('/income', income);
 register('/month', month);
 register('/settings', settings);
+register('/networth', networth);
+register('/year', year);
+register('/people', people);
 
 // Tab bar: render in the tap itself (see router.go), so + can focus the amount field on iOS.
 document.querySelector('.tabbar').addEventListener('click', (e) => {

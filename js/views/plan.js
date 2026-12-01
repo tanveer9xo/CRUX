@@ -5,7 +5,7 @@ import { monthLabel, isMonth } from '../dates.js';
 import { totalBudget } from '../budget.js';
 import {
   state, planFor, periods, activeCategories, setBudget, addCategory, updateCategory, moveCategory,
-  archiveCategory, restoreCategory, COLORS, catById,
+  archiveCategory, restoreCategory, COLORS, catById, setCategoryCounting,
 } from '../store.js';
 import { refresh, setQuery, go } from '../router.js';
 import { pageHead } from './common.js';
@@ -89,6 +89,8 @@ function editSheet(cat, month) {
     const nameIn = h('input', { class: 'input', id: 'cat-name', maxlength: '40', value: cat?.name ?? '', placeholder: 'e.g. Groceries', autofocus: true, autocomplete: 'off' });
     const budgetIn = cat ? null : h('input', { class: 'input num', id: 'cat-budget', inputmode: 'decimal', placeholder: '0', autocomplete: 'off' });
     const look = iconAndColor({ icon: cat?.icon ?? 'tag', color: cat?.color ?? COLORS[state.categories.length % COLORS.length] });
+    // Count in spending: the default for new expenses in this category (off for a card bill, whose purchases are logged).
+    const countIn = h('input', { type: 'checkbox', id: 'cat-counts', checked: cat ? cat.countInSpending !== false : true });
 
     const save = async () => {
       const name = nameIn.value.trim();
@@ -97,11 +99,22 @@ function editSheet(cat, month) {
       const { icon: iconKey, color } = look.get();
       if (cat) {
         await updateCategory(cat.id, { name, icon: iconKey, color }); // the old emoji, if any, stays in the record
-        toast('Category updated');
+        const counts = countIn.checked;
+        if (counts !== (cat.countInSpending !== false)) {
+          // Existing expenses only change if asked to; the setting is the default for new ones.
+          const n = state.entries.filter((e) => e.categoryId === cat.id && e.excluded === counts).length;
+          const apply = n ? await confirmDialog({
+            title: counts ? `Count ${name} in spending?` : `Stop counting ${name} as spending?`,
+            body: [`New ${name} expenses will ${counts ? '' : 'not '}count toward budgets, totals and trends.`, `Change the ${n} existing ${n === 1 ? 'expense' : 'expenses'} too? Each can still be changed on its own.`],
+            ok: `Change ${n === 1 ? 'it' : `all ${n}`}`, cancel: 'Only new ones',
+          }) : false;
+          const changed = await setCategoryCounting(cat.id, counts, { applyExisting: apply });
+          toast(`${name}: ${counts ? 'counted' : 'not counted'} in spending${changed ? ` (${changed} ${changed === 1 ? 'expense' : 'expenses'} changed)` : ''}`);
+        } else toast('Category updated');
       } else {
         const budget = budgetIn.value.trim() ? parseAmount(budgetIn.value) : 0;
         if (budget === null) { err.textContent = 'The budget isn’t an amount.'; return; }
-        await addCategory({ name, icon: iconKey, color, budget }, month);
+        await addCategory({ name, icon: iconKey, color, budget, countInSpending: countIn.checked }, month);
         toast(`${name} added from ${monthLabel(month, { short: true })}`);
       }
       close();
@@ -112,6 +125,7 @@ function editSheet(cat, month) {
       h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Name'), nameIn),
       budgetIn && h('label', { class: 'field' }, h('span', { class: 'field-label' }, `Budget per ${unitWord()} from ${monthLabel(month)} (₹)`), budgetIn),
       look.node,
+      h('label', { class: 'toggle', for: 'cat-counts' }, countIn, h('span', {}, 'Count in spending', h('span', { class: 'muted small block' }, 'Turn off for a card bill: its purchases are already logged one by one, so paying it would count them twice.'))),
       err,
       h('button', { class: 'btn btn-primary btn-big', type: 'submit' }, cat ? 'Save' : 'Add category'),
       cat && h('button', {

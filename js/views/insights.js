@@ -3,6 +3,7 @@ import { h, icon, badge, bar, svgEl, statusText } from '../ui.js';
 import { formatINR, formatCompact } from '../money.js';
 import { todayYmd, monthOf, addMonths, rangeLabel, monthLabel, monthName, daysLeftInMonth, isMonth } from '../dates.js';
 import { progress, spendBetween, periodToDate, fullPeriod, trendOver, completedPeriods } from '../insights.js';
+import { modeSplit, MODES, UNSPECIFIED } from '../modes.js';
 import { savedInMonth } from '../goals.js';
 import { savingsMtd, incomeTrend } from '../income.js';
 import { state, planFor, catById, periods, cycleMode } from '../store.js';
@@ -23,7 +24,7 @@ export function render({ query }) {
   return h('div', { class: 'page insights' },
     pageHead('Insights'),
     h('div', { class: 'segmented seg4', role: 'tablist', 'aria-label': 'Insight' },
-      TABS.map(([k, label]) => [k, k === 'months' && cycleMode() ? 'Cycles' : label]).map(([k, label]) => h('button', { class: 'seg', type: 'button', role: 'tab', 'aria-selected': String(k === t), onclick: () => setQuery({ t: k, m: null }) }, label))),
+      TABS.map(([k, label]) => [k, k === 'months' && cycleMode() ? 'Cycles' : k === 'mtd' && cycleMode() ? 'This cycle' : label]).map(([k, label]) => h('button', { class: 'seg', type: 'button', role: 'tab', 'aria-selected': String(k === t), onclick: () => setQuery({ t: k, m: null }) }, label))),
     body);
 }
 
@@ -53,6 +54,28 @@ function totalCompare(total, curLabel, prevLabel) {
       total.diff ? [' · ', h('span', { class: 'num' }, formatINR(total.diff, { sign: true, decimals: 'never' }))] : null));
 }
 
+/**
+ * Spending by payment mode for two periods side by side (this cycle so far and the whole of the previous one), with
+ * expenses that don't count in spending left out, and the credit card spend of the first: compare it with the card
+ * bill you're expecting. Bars use one hue: every row is labelled.
+ */
+function modeCard(cur, prev, { curLabel, prevLabel, cardLabel }) {
+  const a = modeSplit(state.entries, cur.from, cur.to);
+  const b = modeSplit(state.entries, prev.from, prev.to);
+  if (!a.total && !b.total) return null;
+  const rows = [...MODES, UNSPECIFIED].filter((m) => m.id !== 'unspecified' || a.unspecified || b.unspecified);
+  return h('section', { class: 'card', id: 'mode-split', 'aria-labelledby': 'h-mode' },
+    h('h2', { id: 'h-mode' }, 'Paid by'),
+    h('p', { class: 'mode-cc', id: 'cc-spend' }, icon('credit-card', 'ic ic-sm'), h('span', { class: 'grow' }, cardLabel), h('strong', { class: 'num' }, formatINR(a.credit, { decimals: 'never' }))),
+    h('div', { class: 'mode-cols muted small' }, h('span', { class: 'grow' }), h('span', {}, curLabel), h('span', {}, prevLabel)),
+    h('ul', { class: 'method-list' }, rows.map((m) => h('li', { dataset: { mode: m.id } },
+      h('div', { class: 'method-head' }, icon(m.icon, 'ic ic-sm'), h('span', { class: 'grow' }, m.label),
+        h('span', { class: 'num strong mode-cur' }, formatINR(a[m.id], { decimals: 'never' }), h('span', { class: 'muted small' }, ` ${a.pct[m.id]}%`)),
+        h('span', { class: 'num muted mode-prev' }, formatINR(b[m.id], { decimals: 'never' }))),
+      h('div', { class: 'bar bar-thin', role: 'presentation' }, h('div', { class: 'bar-fill method-fill', dataset: { pct: String(a.pct[m.id]) } }))))),
+    h('p', { class: 'muted small' }, 'Expenses marked “not counted” (such as the card bill) are left out.'));
+}
+
 function mtdView(today) {
   const P = periods();
   const per = P.current();
@@ -71,7 +94,10 @@ function mtdView(today) {
     // Money put into goals. Kept out of every spending figure on this screen.
     h('p', { class: 'saved-line', id: 'insights-saved' }, h('span', { class: 'muted' }, `Saved this ${unitWord()}: `), h('strong', { class: 'num' }, formatINR(savedInMonth(state.goalAdds, per))),
       h('a', { class: 'link', href: '#/goals' }, 'Goals')),
-    r.rows.length ? h('section', {}, h('h2', {}, 'By category'), compareList(r.rows)) : emptyState('Nothing to compare yet', 'Add expenses and this fills in.'));
+    r.rows.length ? h('section', {}, h('h2', {}, 'By category'), compareList(r.rows)) : emptyState('Nothing to compare yet', 'Add expenses and this fills in.'),
+    modeCard(r.current, { from: w.prevPeriod.from, to: w.prevPeriod.to }, {
+      curLabel: `This ${unitWord()}`, prevLabel: `Last ${unitWord()}`, cardLabel: `Credit card spend this ${unitWord()}`,
+    }));
 }
 
 function monthsView(today, m) {
@@ -89,6 +115,7 @@ function monthsView(today, m) {
     periodNav(per, (mm) => setQuery({ m: mm }), { maxKey: P.prev(cur).key }),
     totalCompare(r.total, `Spent in ${per.kind === 'cycle' ? `the ${monthLabel(month)} cycle` : monthLabel(month)}`, r.prevPeriod.kind === 'cycle' ? `${monthLabel(r.prevMonth)} cycle (${r.prevPeriod.range})` : monthLabel(r.prevMonth)),
     r.rows.length ? h('section', {}, h('h2', {}, `By category vs ${monthName(r.prevMonth, false)}`), compareList(r.rows)) : null,
+    modeCard(per, r.prevPeriod, { curLabel: monthName(per.key), prevLabel: monthName(r.prevPeriod.key), cardLabel: `Credit card spend in ${monthName(per.key, false)}` }),
     h('section', { 'aria-labelledby': 'h-trend' },
       h('h2', { id: 'h-trend' }, `6 ${unit}s to ${monthLabel(month, { short: true })}`),
       h('div', { class: 'card' }, h('p', { class: 'muted small' }, 'Total'), barChart(tr.months, tr.total, 'var(--accent)', 'Total', true)),
@@ -266,4 +293,9 @@ function groupedChart(tr) {
   svg.addEventListener('pointerleave', () => marks.forEach((mk) => mk.classList.remove('dim')));
   const legend = h('ul', { class: 'legend', 'aria-label': 'Legend' }, SERIES.map(([, label, color]) => h('li', {}, h('span', { class: 'dot', style: { '--c': color }, 'aria-hidden': 'true' }), label)));
   return h('div', { class: 'chart-wrap' }, legend, readout, svg);
+}
+
+/** Method bars: widths are set through the CSSOM (the CSP allows no style attributes). */
+export function after(main) {
+  main.querySelectorAll('.method-fill').forEach((el) => requestAnimationFrame(() => el.style.setProperty('width', `${el.dataset.pct}%`)));
 }

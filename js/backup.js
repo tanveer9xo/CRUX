@@ -8,6 +8,7 @@ import { validateCycles } from './cycles.js';
 import { hasIcon } from './icons.js';
 import { isYmd, isMonth } from './dates.js';
 import { APP_VERSION, SCHEMA_VERSION } from './version.js';
+import { ALL_MODE_IDS, MODE_IDS, migrateModes, looksLikeCardNumber } from './modes.js';
 
 export const BACKUP_APP = 'crux';
 export const REMINDER_DAYS = 14;
@@ -16,7 +17,7 @@ const MAX_TEXT = 200;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const COLOR = /^#[0-9a-fA-F]{6}$/;
 
-export function buildBackup({ categories, budgets, entries, goals = [], goalAdds = [], bills = [], income = [], incomeSources = [], periodSettings, cycles = [], cycleBudgets = {} }, now = new Date()) {
+export function buildBackup({ categories, budgets, entries, goals = [], goalAdds = [], bills = [], income = [], incomeSources = [], periodSettings, cycles = [], cycleBudgets = {}, snapshots = [], netItems = [], templates = [], instruments = [], people = [] }, now = new Date()) {
   return {
     app: BACKUP_APP,
     schema: SCHEMA_VERSION,
@@ -33,6 +34,11 @@ export function buildBackup({ categories, budgets, entries, goals = [], goalAdds
     periodSettings: periodSettings ?? { mode: 'month', nthLast: 2, holidays: [] },
     cycles,
     cycleBudgets,
+    snapshots,
+    netItems,
+    templates,
+    instruments,
+    people,
   };
 }
 
@@ -68,6 +74,7 @@ export function parseBackup(text) {
       order: Number.isFinite(c.order) ? c.order : i,
       archived: c.archived === true,
       createdAt: Number.isFinite(c.createdAt) ? c.createdAt : 0,
+      ...(typeof c.countInSpending === 'boolean' ? { countInSpending: c.countInSpending } : {}), // older files: set below
     }, { valid: hasIcon, index: i }));
   }
 
@@ -94,6 +101,8 @@ export function parseBackup(text) {
       categoryId: e.categoryId,
       date: e.date,
       note: str(e.note),
+      // Payment mode, instrument and "count in spending" arrived with schema 5; older files get them below.
+      ...(raw.schema >= 5 ? { mode: ALL_MODE_IDS.includes(e.mode) ? e.mode : 'unspecified', instrumentId: orNull(e.instrumentId), excluded: e.excluded === true } : {}),
       createdAt: Number.isFinite(e.createdAt) ? e.createdAt : 0,
       updatedAt: Number.isFinite(e.updatedAt) ? e.updatedAt : 0,
     });
@@ -133,14 +142,38 @@ export function parseBackup(text) {
     ({ periodSettings, cycles, cycleBudgets } = r);
   }
 
+  // Values, net-worth items, templates, payment instruments and people arrived with schema 5.
+  const hasValueData = raw.schema >= 5;
+  let snapshots = [];
+  let netItems = [];
+  let templates = [];
+  let instruments = [];
+  let people = [];
+  if (hasValueData) {
+    const r = parseValueData(raw, catIds, goals);
+    if (!r.ok) return r;
+    ({ snapshots, netItems, templates, instruments, people } = r);
+    const inst = new Map(instruments.map((x) => [x.id, x]));
+    for (const [i, e] of entries.entries()) {
+      if (e.instrumentId !== null && (!inst.has(e.instrumentId) || inst.get(e.instrumentId).mode !== e.mode)) return bad(`Entry ${i + 1} is damaged.`);
+    }
+    if (categories.some((c) => typeof c.countInSpending !== 'boolean')) return bad('A category is damaged.');
+  } else {
+    // An older file is upgraded the same way as an older install: modes "Unspecified", the card-bill category not counted.
+    const m = migrateModes({ categories, entries });
+    categories.splice(0, categories.length, ...m.categories);
+    entries.splice(0, entries.length, ...m.entries);
+  }
+
   return {
     ok: true,
-    data: { categories, budgets, entries, goals, goalAdds, bills, income, incomeSources, periodSettings, cycles, cycleBudgets },
+    data: { categories, budgets, entries, goals, goalAdds, bills, income, incomeSources, periodSettings, cycles, cycleBudgets, snapshots, netItems, templates, instruments, people },
     hasCycleData,
+    hasValueData,
     hasGoalData,
     hasIncomeData,
     exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : null,
-    counts: { categories: categories.length, entries: entries.length, months: Object.keys(budgets).length, goals: goals.length, goalAdds: goalAdds.length, bills: bills.length, income: income.length, incomeSources: incomeSources.length, cycles: cycles.length },
+    counts: { categories: categories.length, entries: entries.length, months: Object.keys(budgets).length, goals: goals.length, goalAdds: goalAdds.length, bills: bills.length, income: income.length, incomeSources: incomeSources.length, cycles: cycles.length, snapshots: snapshots.length, netItems: netItems.length, templates: templates.length, instruments: instruments.length, people: people.length },
   };
 }
 
@@ -231,6 +264,53 @@ function parseGoalData(raw, catIds) {
     });
   }
   return { ok: true, goals, goalAdds, bills };
+}
+
+function parseValueData(raw, catIds, goals) {
+  if (!Array.isArray(raw.snapshots) || !Array.isArray(raw.netItems) || !Array.isArray(raw.templates) || !Array.isArray(raw.instruments) || !Array.isArray(raw.people)) {
+    return bad('The backup is missing goal values, net-worth items, templates, payment methods or people.');
+  }
+  const goalById = new Map(goals.map((g) => [g.id, g]));
+  const snapshots = [];
+  const ids = new Set();
+  for (const [i, s] of raw.snapshots.entries()) {
+    const g = goalById.get(s?.goalId);
+    const bucketId = orNull(s?.bucketId);
+    if (!s || !ID.test(s.id) || ids.has(s.id) || !g || !isPaise(s.value) || !isYmd(s.date) || (bucketId !== null && !g.buckets.some((b) => b.id === bucketId))) return bad(`Goal value ${i + 1} is damaged.`);
+    ids.add(s.id);
+    snapshots.push({ id: s.id, goalId: s.goalId, bucketId, value: s.value, date: s.date, createdAt: Number.isFinite(s.createdAt) ? s.createdAt : 0 });
+  }
+  const netItems = [];
+  for (const [i, it] of raw.netItems.entries()) {
+    if (!it || !ID.test(it.id) || ids.has(it.id) || !str(it.name).trim() || !['asset', 'loan'].includes(it.kind) || !Array.isArray(it.history) || !it.history.length
+      || !it.history.every((h) => h && isYmd(h.date) && isPaise(h.value))) return bad(`Net-worth item ${i + 1} is damaged.`);
+    ids.add(it.id);
+    netItems.push({ id: it.id, name: str(it.name, 40).trim(), kind: it.kind, history: it.history.map((h) => ({ date: h.date, value: h.value })).sort((a, b) => (a.date < b.date ? -1 : 1)), archived: it.archived === true, createdAt: Number.isFinite(it.createdAt) ? it.createdAt : 0 });
+  }
+  // Payment instruments: a nickname and a mode, never a number (a name with 12+ digits is refused).
+  const instruments = [];
+  for (const [i, x] of raw.instruments.entries()) {
+    if (!x || !ID.test(x.id) || ids.has(x.id) || !str(x.name).trim() || str(x.name).trim().length > 40 || !MODE_IDS.includes(x.mode)) return bad(`Payment method ${i + 1} is damaged.`);
+    if (looksLikeCardNumber(x.name)) return bad(`Payment method ${i + 1} looks like a card number. CRUX never imports card numbers.`);
+    ids.add(x.id);
+    instruments.push({ id: x.id, name: str(x.name, 40).trim(), mode: x.mode, archived: x.archived === true, createdAt: Number.isFinite(x.createdAt) ? x.createdAt : 0 });
+  }
+  const instById = new Map(instruments.map((x) => [x.id, x]));
+  const templates = [];
+  for (const [i, t] of raw.templates.entries()) {
+    const instId = orNull(t?.instrumentId);
+    if (!t || !ID.test(t.id) || ids.has(t.id) || !catIds.has(t.categoryId) || !isPaise(t.amount) || t.amount === 0 || !ALL_MODE_IDS.includes(t.mode)
+      || (instId !== null && instById.get(instId)?.mode !== t.mode)) return bad(`Template ${i + 1} is damaged.`);
+    ids.add(t.id);
+    templates.push({ id: t.id, amount: t.amount, categoryId: t.categoryId, note: str(t.note), mode: t.mode, instrumentId: instId, createdAt: Number.isFinite(t.createdAt) ? t.createdAt : 0 });
+  }
+  const people = [];
+  for (const [i, p] of raw.people.entries()) {
+    if (!p || !ID.test(p.id) || ids.has(p.id) || !str(p.name).trim() || str(p.name).trim().length > 40) return bad(`Person ${i + 1} is damaged.`);
+    ids.add(p.id);
+    people.push({ id: p.id, name: str(p.name, 40).trim(), archived: p.archived === true, createdAt: Number.isFinite(p.createdAt) ? p.createdAt : 0 });
+  }
+  return { ok: true, snapshots, netItems, templates, instruments, people };
 }
 
 function parseCycleData(raw, catIds) {

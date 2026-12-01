@@ -2,10 +2,11 @@
 import { h, icon, sheet, toast, confirmDialog, badge, chipStyle } from '../ui.js';
 import { iconAndColor } from './picker.js';
 import { parseAmount, paiseToInput, formatINR } from '../money.js';
-import { todayYmd, monthOf, isYmd, longDate, dayLabel, monthLabel } from '../dates.js';
+import { todayYmd, monthOf, isYmd, longDate, dayLabel, monthLabel, addMonths } from '../dates.js';
+import { goalValue, goalEta, STALE_DAYS } from '../values.js';
 import { goalSummary, savedInMonth, maxWithdrawal } from '../goals.js';
 import { COLORS, GOAL_STARTERS } from '../seed.js';
-import { state, saveGoal, saveGoalAdd, deleteGoalAdd, restoreGoalAdd, goalById, uid, moveGoal, periods } from '../store.js';
+import { state, saveGoal, saveGoalAdd, deleteGoalAdd, restoreGoalAdd, goalById, uid, moveGoal, periods, saveSnapshot, deleteSnapshot, restoreSnapshot } from '../store.js';
 import { unitWord } from './cyclesui.js';
 import { go, refresh } from '../router.js';
 import { pageHead, emptyState, menuButton } from './common.js';
@@ -36,14 +37,62 @@ export function render() {
         h('button', { class: 'btn btn-small', type: 'button', onclick: async () => { await saveGoal({ ...g, archived: false }); refresh(); toast(`${g.name} is back`); } }, 'Restore'))))) : null);
 }
 
+/**
+ * A goal's figures for today: v (contributed vs current value, from its value snapshots), s (target and plan
+ * progress, measured on the current value) and eta (when it'll be reached at the recent pace, in cycles or months).
+ */
+export function goalNow(g, today = todayYmd()) {
+  const P = periods();
+  const cur = P.current();
+  const v = goalValue(g, state.goalAdds, state.snapshots, '9999-12-31', today);
+  const s = goalSummary(g, state.goalAdds, today, cur, v.value);
+  // Pace from the last 3 completed periods; cycles are named by month, one a month, so the nth one ahead is n months on.
+  const completed = P.ending(P.prev(cur), 3);
+  const eta = goalEta({ goal: g, value: v.value, goalAdds: state.goalAdds, completed, nextKeys: (n) => [addMonths(cur.key, n)] });
+  return { v, s, eta, unit: unitWord() };
+}
+
+/** "₹1,200 gain (4.2%)" / "₹300 loss (−1.5%)" with an arrow; nothing when there's no value yet or no difference. */
+function gainLine(v) {
+  if (!v.hasValue) return null;
+  const up = v.gain >= 0;
+  const pct = v.gainPct === null ? '' : ` (${up ? '+' : '−'}${Math.abs(v.gainPct)}%)`;
+  return h('p', { class: `goal-line gain ${v.gain > 0 ? 'gain-up' : v.gain < 0 ? 'gain-down' : ''}`, dataset: { gain: String(v.gain) } },
+    h('span', { class: 'muted' }, 'Put in '), h('span', { class: 'num' }, money(v.contributed)), ' · ',
+    v.gain === 0 ? h('span', { class: 'muted' }, 'no gain or loss') : [icon(up ? 'trending-up' : 'trending-down', 'ic ic-inline'),
+      h('span', { class: 'num strong' }, money(Math.abs(v.gain))), ` ${up ? 'gain' : 'loss'}${pct}`]);
+}
+
+/** The ETA line: when the target will be reached at the average add of the last 3 completed cycles (or months). */
+function etaLine(g, eta, unit) {
+  if (eta.state === 'no-target' || eta.state === 'reached') return null;
+  const p = (n) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+  if (eta.state === 'not-enough-data') return h('p', { class: 'goal-line muted eta', dataset: { eta: eta.state } }, icon('clock', 'ic ic-inline'), 'Estimated finish: not enough data yet (needs 2 ', unit, 's of adds)');
+  if (eta.state === 'no-pace') return h('p', { class: 'goal-line eta late', dataset: { eta: eta.state } }, icon('clock', 'ic ic-inline'), `No estimate: adds over the last ${p(eta.periods)} came to ₹0 or less`);
+  const when = eta.periodsNeeded > 600 ? 'more than 50 years away' : `${unit === 'cycle' ? 'the ' : ''}${monthLabel(eta.etaKey)}${unit === 'cycle' ? ' cycle' : ''}`;
+  let vs = '';
+  if (eta.vsTarget && g.targetDate) {
+    const mi = (k) => Number(k.slice(0, 4)) * 12 + Number(k.slice(5, 7));
+    const gap = Math.abs(mi(eta.etaKey) - mi(monthOf(g.targetDate)));
+    vs = eta.vsTarget === 'on' ? ', on time for the target date' : `, ${gap} month${gap === 1 ? '' : 's'} ${eta.vsTarget} the target date`;
+  }
+  return h('p', { class: `goal-line eta ${eta.vsTarget === 'after' ? 'late' : ''}`, dataset: { eta: eta.state, key: eta.etaKey } }, icon('clock', 'ic ic-inline'),
+    `Estimated finish: ${when}${vs}`, h('span', { class: 'muted small block' }, `At ${money(eta.pace)} a ${unit}, the average of the last ${p(eta.periods)}`));
+}
+
 /** The numbers for one goal: used on the card and on the detail page. */
-function goalFigures(g, s, today) {
+function goalFigures(g, { v, s, eta, unit }, today) {
   const rows = [];
-  rows.push(h('p', { class: 'goal-saved num' }, money(s.saved)));
+  rows.push(h('p', { class: 'goal-saved num' }, money(v.value)));
+  if (v.hasValue) rows.push(h('p', { class: 'muted small goal-asof' }, `Current value as of ${dayLabel(v.updated)}`));
+  rows.push(gainLine(v));
+  if (v.stale) rows.push(h('div', { class: 'note stale', role: 'status' }, h('p', {}, icon('clock', 'ic ic-inline'), `Value last updated ${v.daysSince} days ago.`),
+    h('button', { class: 'btn btn-small', type: 'button', onclick: () => valueSheet(g) }, 'Update it')));
   if (s.targeted) {
     rows.push(h('p', { class: 'muted' }, 'of ', h('span', { class: 'num strong' }, money(s.target)), ` · ${s.pct}%`));
     rows.push(h('div', { class: `bar ${s.reached ? 'bar-done' : ''}` }, h('div', { class: 'bar-fill', style: { width: `${Math.min(100, s.pct)}%` } })));
     rows.push(h('p', { class: s.reached ? 'goal-line done' : 'goal-line' }, s.reached ? 'Target reached' : [h('span', { class: 'num strong' }, money(s.remaining)), ' to go']));
+    rows.push(etaLine(g, eta, unit));
   } else {
     rows.push(h('p', { class: 'muted' }, 'No target set'));
   }
@@ -56,8 +105,15 @@ function goalFigures(g, s, today) {
   else if (n?.state === 'past') rows.push(h('p', { class: 'goal-line late' }, icon('alert', 'ic ic-inline'), `Target date ${longDate(g.targetDate)} has passed`));
   else if (n?.state === 'done') rows.push(h('p', { class: 'goal-line done' }, `Reached before ${longDate(g.targetDate)}`));
   else if (s.targeted && !g.targetDate) rows.push(h('p', { class: 'muted small' }, 'Add a target date to see the monthly amount needed.'));
-  if (s.buckets.length) rows.push(bucketBlock(s.buckets));
-  return rows;
+  if (g.buckets.length) rows.push(bucketBlock(bucketRows(g, v)));
+  return rows.filter(Boolean);
+}
+
+/** Bucket rows on the current value (each bucket's latest value plus adds since), with Unassigned when it holds money. */
+function bucketRows(g, v) {
+  const rows = v.slots.map((sl) => ({ id: sl.bucketId, name: sl.bucketId ? g.buckets.find((b) => b.id === sl.bucketId)?.name ?? 'Bucket' : 'Unassigned', amount: sl.value }));
+  const total = rows.reduce((a, r) => a + Math.max(0, r.amount), 0);
+  return rows.map((r) => ({ ...r, share: total > 0 ? Math.round((Math.max(0, r.amount) * 100) / total) : null }));
 }
 
 function bucketBlock(split) {
@@ -73,7 +129,7 @@ function bucketBlock(split) {
 }
 
 function goalCard(g, today, i, n) {
-  const s = goalSummary(g, state.goalAdds, today, periods().current());
+  const s = goalNow(g, today);
   return h('article', { class: 'card goal-card', 'aria-label': g.name },
     h('div', { class: 'goal-head' },
       h('button', { class: 'goal-title', type: 'button', onclick: () => go(`#/goal/${g.id}`), 'aria-label': `${g.name}: open history` }, badge(g), h('span', {}, g.name)),
@@ -86,7 +142,8 @@ function goalCard(g, today, i, n) {
     ...goalFigures(g, s, today),
     h('div', { class: 'btn-row goal-actions' },
       h('button', { class: 'btn btn-primary', type: 'button', onclick: () => moneySheet(g, { mode: 'add' }) }, icon('plus'), 'Add money'),
-      h('button', { class: 'btn', type: 'button', onclick: () => moneySheet(g, { mode: 'withdraw' }) }, icon('minus'), 'Withdraw')));
+      h('button', { class: 'btn', type: 'button', onclick: () => moneySheet(g, { mode: 'withdraw' }) }, icon('minus'), 'Withdraw')),
+    h('button', { class: 'btn btn-wide btn-quiet value-btn', type: 'button', onclick: () => valueSheet(g) }, icon('pencil'), 'Update current value'));
 }
 
 // ---------- detail ----------
@@ -98,8 +155,9 @@ export const detail = {
     const g = goalById(params.id);
     if (!g) return h('div', { class: 'page' }, emptyState('This goal no longer exists', null, h('a', { class: 'btn', href: '#/goals' }, 'Goals')));
     const today = todayYmd();
-    const s = goalSummary(g, state.goalAdds, today, periods().current());
+    const s = goalNow(g, today);
     const adds = state.goalAdds.filter((a) => a.goalId === g.id);
+    const snaps = state.snapshots.filter((x) => x.goalId === g.id).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt));
     const bucketName = (id) => g.buckets.find((b) => b.id === id)?.name;
     return h('div', { class: 'page goal-detail' },
       h('header', { class: 'page-head' },
@@ -110,7 +168,21 @@ export const detail = {
         ...goalFigures(g, s, today),
         h('div', { class: 'btn-row goal-actions' },
           h('button', { class: 'btn btn-primary', type: 'button', onclick: () => moneySheet(g, { mode: 'add' }) }, icon('plus'), 'Add money'),
-          h('button', { class: 'btn', type: 'button', onclick: () => moneySheet(g, { mode: 'withdraw' }) }, icon('minus'), 'Withdraw'))),
+          h('button', { class: 'btn', type: 'button', onclick: () => moneySheet(g, { mode: 'withdraw' }) }, icon('minus'), 'Withdraw')),
+        h('button', { class: 'btn btn-wide btn-quiet value-btn', type: 'button', onclick: () => valueSheet(g) }, icon('pencil'), 'Update current value')),
+      snaps.length ? h('section', { 'aria-labelledby': 'h-values' },
+        h('h2', { id: 'h-values' }, `Value updates (${snaps.length})`),
+        h('p', { class: 'muted small' }, 'Real balances you entered. They change the current value, not what you put in, and never count as spending.'),
+        h('ul', { class: 'entry-list', id: 'value-list' }, snaps.map((x) => h('li', {},
+          h('div', { class: 'entry entry-static' },
+            h('span', { class: 'badge', style: chipStyle('#6E8FD6'), 'aria-hidden': 'true' }, icon('pencil')),
+            h('span', { class: 'entry-text' }, h('span', { class: 'entry-cat' }, x.bucketId ? bucketName(x.bucketId) ?? 'Bucket' : g.buckets.length ? 'Unassigned' : 'Value'), h('span', { class: 'entry-note' }, dayLabel(x.date))),
+            h('span', { class: 'entry-amt num' }, money(x.value)),
+            h('button', { class: 'icon-btn icon-btn-sm danger', type: 'button', 'aria-label': `Delete the value of ${dayLabel(x.date)}`, onclick: async () => {
+              const gone = await deleteSnapshot(x.id);
+              refresh();
+              toast('Value deleted', { action: 'Undo', onAction: async () => { await restoreSnapshot(gone); refresh(); } });
+            } }, icon('trash'))))))) : null,
       h('h2', {}, `Entries (${adds.length})`),
       adds.length ? h('ul', { class: 'entry-list' }, adds.map((a) => h('li', {},
         h('button', { class: 'entry', type: 'button', onclick: () => moneySheet(g, { existing: a }), 'aria-label': `${a.amount < 0 ? 'Withdrawal' : 'Added'} ${money(Math.abs(a.amount))}, ${dayLabel(a.date)}. Edit` },
@@ -187,6 +259,50 @@ export function moneySheet(goal, { existing = null, mode = 'add' } = {}) {
           toast(`Deleted ${money(Math.abs(gone.amount))}`, { action: 'Undo', onAction: async () => { await restoreGoalAdd(gone); refresh(); toast('Restored'); } });
         },
       }, icon('trash'), 'Delete this entry') : null);
+  });
+}
+
+// ---------- update current value ----------
+/**
+ * Enter today's real balance for the goal, or for each bucket (and Unassigned, when it holds money). Each filled-in
+ * line becomes a dated value snapshot. Snapshots are kept apart from adds: what you put in doesn't change.
+ */
+export function valueSheet(goal) {
+  const v = goalValue(goal, state.goalAdds, state.snapshots, '9999-12-31', todayYmd());
+  const slots = goal.buckets.length ? v.slots : [{ bucketId: null, ...v.slots.find((x) => x.bucketId === null) }];
+  sheet(`${goal.name}: current value`, (close) => {
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const dateIn = h('input', { class: 'input', id: 'gv-date', type: 'date', value: todayYmd(), max: todayYmd(), 'aria-label': 'Value date' });
+    const inputs = slots.map((sl, i) => {
+      const label = sl.bucketId ? goal.buckets.find((b) => b.id === sl.bucketId)?.name ?? 'Bucket' : goal.buckets.length ? 'Unassigned' : 'Current value';
+      const input = h('input', {
+        class: 'input amount-small num', id: `gv-${i}`, type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: paiseToInput(sl.value) || '0',
+        'aria-label': `${label} in rupees`, autofocus: i === 0, dataset: { bucket: sl.bucketId ?? '' },
+        oninput: () => { input.value = input.value.replace(/[^\d.,]/g, ''); err.textContent = ''; },
+      });
+      return { sl, label, input };
+    });
+    const save = async () => {
+      if (!isYmd(dateIn.value) || dateIn.value > todayYmd()) { err.textContent = 'Pick a date up to today.'; return; }
+      const filled = inputs.filter((x) => x.input.value.trim() !== '');
+      if (!filled.length) { err.textContent = 'Enter at least one value.'; inputs[0].input.focus(); return; }
+      for (const x of filled) {
+        const p = parseAmount(x.input.value);
+        if (p === null || p < 0) { err.textContent = `Enter a value for ${x.label} (₹0 or more).`; x.input.focus(); return; }
+      }
+      for (const x of filled) await saveSnapshot({ goalId: goal.id, bucketId: x.sl.bucketId, value: parseAmount(x.input.value) || 0, date: dateIn.value });
+      close();
+      refresh();
+      toast(`Updated ${goal.name}: ${filled.length === 1 ? money(parseAmount(filled[0].input.value) || 0) : `${filled.length} values`} on ${dayLabel(dateIn.value)}`);
+    };
+    return h('form', { class: 'sheet-body', novalidate: true, onsubmit: (e) => { e.preventDefault(); save(); } },
+      h('p', { class: 'muted small' }, `Enter what it’s really worth${goal.buckets.length ? ': one line per bucket; leave a line empty to keep its value' : ''}. What you put in (${money(v.contributed)}) stays as it is, so you can see the gain or loss. Values older than ${STALE_DAYS} days are flagged.`),
+      h('ul', { class: 'value-inputs' }, inputs.map((x) => h('li', {},
+        h('label', { for: x.input.id, class: 'grow' }, h('span', { class: 'strong block' }, x.label), h('span', { class: 'muted small' }, `Now ${money(x.sl.value)}${x.sl.snapshot ? ` · ${dayLabel(x.sl.snapshot.date)}` : ' · put in'}`)),
+        h('span', { class: 'amount-wrap amount-wrap-small' }, h('span', { class: 'rupee', 'aria-hidden': 'true' }, '₹'), x.input)))),
+      err,
+      h('div', { class: 'field-row' }, h('label', { for: 'gv-date', class: 'muted small' }, 'As of'), dateIn),
+      h('button', { class: 'btn btn-primary btn-big', type: 'submit', id: 'gv-save' }, icon('check'), 'Save value'));
   });
 }
 

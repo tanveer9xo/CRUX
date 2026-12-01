@@ -39,6 +39,14 @@ The browser test records every `securitypolicyviolation` event across all flows 
 - Imported backups are validated completely before anything is replaced; ids must match `[A-Za-z0-9_-]`, colours must
   be `#RRGGBB`, text is trimmed to size [backup.test.js].
 
+## Card numbers and names
+
+- Cards and accounts are stored only as a nickname and a payment mode. A nickname with 12 or more digits (spaces and
+  dashes don't hide them) is refused in Settings, and a backup containing one is refused whole [modes.test.js,
+  backup.test.js; app.mjs: "a card number is refused"].
+- People, card nicknames, categories and notes are rendered as text only; the browser test adds a person named like
+  `<img src=x onerror=…>` and checks it appears literally and runs nothing [app.mjs].
+
 ## Storage scope
 
 CRUX shares the `github.io` origin with VANE. Everything CRUX stores is named `crux…`: the `crux` IndexedDB database,

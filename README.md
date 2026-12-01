@@ -69,6 +69,41 @@ Amounts are stored as whole paise (integers), never as floating-point rupees. Th
   moves. The calendar-month budgets are kept, so switching back restores them. Backups (schema 4) carry the cycles;
   older backups import in calendar-month mode.
 
+## Values, net worth, payments and reports (1.5.0)
+
+- **Goal values:** *Update current value* on a goal (one line per bucket) records today's real balance with a date,
+  kept apart from adds. A goal shows what was put in against its current value (the latest value plus anything added
+  since; what was put in when there's no value yet) and the gain or loss in ₹ and %. A value older than 35 days gets
+  a gentle prompt to update it. Values and adds are never spending.
+- **Goal ETA:** at the average add of the last 3 completed cycles (fewer if the goal is younger), the cycle the target
+  will be reached and how that compares with the target date. Under 2 cycles of adds: "not enough data yet"; a pace of
+  ₹0 or less: no estimate; a goal already reached says so.
+- **Net worth** (menu): every goal's current value plus optional assets and loans (name, value, date; history kept),
+  labelled as of the last update, with a 6-cycle trend that carries the last known value forward.
+- **Payment mode:** Cash, UPI, Credit card or Debit card on every expense, as four chips under the categories on
+  Add and Edit, starting on the last one used (so adding stays at three taps). Settings → Payment methods holds
+  optional nicknames for cards and accounts ("Credit card 1"), each with a mode; a mode with two or more shows a
+  second small selector, one with a single card uses it silently. Only a nickname is stored: anything with 12 or more
+  digits is refused, in Settings and on import. Expenses from before 1.5.0 are "Unspecified" (not guessed): History
+  has a filter for them across all cycles and a Select → Set mode bulk action (with Undo). History rows show the mode
+  with its icon, and there's a mode filter.
+- **Count in spending:** per category (the default for its new expenses) and per expense. Off leaves an expense out
+  of budgets, totals, to-date comparisons, trends and the mode split. "CC Payment" is off by default (on upgrade its
+  existing expenses stop counting too), so paying the card bill doesn't count card purchases twice; those entries
+  read "Card bill: not counted as spending". Changing a category asks whether its existing expenses follow.
+- **Insights → Paid by:** spending by mode for this cycle and the last, and "Credit card spend this cycle" to
+  compare with the bill you're expecting.
+- **Templates:** tick *Save as a template* when adding; templates (with their mode and card) appear as chips at the
+  top of Add: +, template, Save. Notes autocomplete from past notes, and picking one brings back its mode.
+- **People** (Settings → People): names or nicknames to lend to and more. Add, search, rename (shows everywhere),
+  archive (hidden from pickers, history kept) and merge two into one, with a confirmation. Other screens choose a
+  person with the same picker: search, autocomplete as you type, and "Add new". Lending will use it when it's built.
+- **CSV** (Settings): expenses (with mode, card nickname and whether it counts), income, goal adds, goal values and bills as CSV files, all five in a ZIP or one at a
+  time. Header row, ISO dates, rupees with 2 decimals; cells starting with = + - @ get an apostrophe so a spreadsheet
+  never runs them as formulas. CSV is for reading; backups stay JSON.
+- **Year** (menu): income, spent, saved, savings rate, top categories, best and lowest cycle for savings and each
+  goal's change over the year. A year in progress counts to today; a year with nothing in it says so.
+
 ## Security
 
 - **Export encrypted:** a backup protected by a passphrase (AES-256-GCM, key from PBKDF2-SHA-256 with 600,000
@@ -93,15 +128,18 @@ Amounts are stored as whole paise (integers), never as floating-point rupees. Th
 
 ## Navigation
 
-The tab bar is Home, History, **+**, Goals, Bills. Month plan, Income, Insights, Plan and Settings are in the menu (☰)
+The tab bar is Home, History, **+**, Goals, Bills. Month plan, Income, Insights, Net worth, Year, Plan and Settings are in the menu (☰)
 at the top right of every screen; Home links to the month plan, Insights and Plan too.
 
 ## Data and upgrades
 
-IndexedDB database `crux`, schema version 3: `categories`, `budgets`, `entries`, `goals`, `goalAdds`, `bills`,
-`income`, `incomeSources`, `meta`. Upgrades only add stores, so existing data is untouched (the browser test builds
-real version-1 and version-2 databases and upgrades them). Backups are schema 3. A backup from 1.0.x or 1.1.x still
-imports and keeps whatever it doesn't carry (goals and bills, income) exactly as it is on the device.
+IndexedDB database `crux`, version 5: `categories`, `budgets`, `entries`, `goals`, `goalAdds`, `bills`, `income`,
+`incomeSources`, `cycles`, `cycleBudgets`, `snapshots`, `netItems`, `templates`, `instruments`, `people`, `meta`. Upgrades only add stores
+(1.5.0 also gives every existing expense the mode "Unspecified" and sets CC Payment not to count in spending), so existing data is untouched; the browser test
+builds real version-1, version-2 and version-4 databases and upgrades them. Backups are schema 5. Any older backup
+still imports and keeps whatever it doesn't carry exactly as it is on the device (goals and bills, income, goal
+values, net-worth items, templates, payment methods and people; its expenses come in as "Unspecified"), dropping only values or templates that would point at something the file
+replaced.
 
 ## Run it locally
 

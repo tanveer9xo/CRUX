@@ -9,7 +9,7 @@ export function spendBetween(entries, from, to) {
   const byCat = {};
   let total = 0;
   for (const e of entries) {
-    if (e.date < from || e.date > to) continue;
+    if (e.date < from || e.date > to || e.excluded) continue; // "excluded from spending" (e.g. a card bill) never counts
     byCat[e.categoryId] = (byCat[e.categoryId] ?? 0) + e.amount;
     total += e.amount;
   }
@@ -63,7 +63,7 @@ export function trend(entries, endMonth, n = 6) {
   const byCat = {};
   for (const e of entries) {
     const i = index.get(monthOf(e.date));
-    if (i === undefined) continue;
+    if (i === undefined || e.excluded) continue;
     total[i] += e.amount;
     (byCat[e.categoryId] ??= months.map(() => 0))[i] += e.amount;
   }
@@ -104,7 +104,7 @@ export function groupByDay(entries) {
   for (const e of [...entries].sort(byNewest)) {
     if (!days.has(e.date)) days.set(e.date, { date: e.date, total: 0, entries: [] });
     const d = days.get(e.date);
-    d.total += e.amount;
+    if (!e.excluded) d.total += e.amount; // a day's total is its spending: excluded expenses are listed but not added
     d.entries.push(e);
   }
   return [...days.values()];
@@ -132,7 +132,7 @@ export function trendOver(entries, periods) {
   const byCat = {};
   for (const e of entries) {
     const i = periods.findIndex((p) => e.date >= p.from && e.date <= p.to);
-    if (i < 0) continue;
+    if (i < 0 || e.excluded) continue;
     total[i] += e.amount;
     (byCat[e.categoryId] ??= periods.map(() => 0))[i] += e.amount;
   }
@@ -145,3 +145,6 @@ export function completedPeriods(entries, current, periodOf) {
   for (const e of entries) if (e.date < current.from) { const p = periodOf(e.date); set.set(p.key, p); }
   return [...set.values()].sort((a, b) => (a.from < b.from ? 1 : -1));
 }
+
+/** Spending by payment mode: see js/modes.js. */
+export { modeSplit } from './modes.js';

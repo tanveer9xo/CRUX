@@ -121,14 +121,14 @@ export function sheet(title, build, { onClose } = {}) {
 }
 
 /** Ask before doing something that can't be taken back. Resolves true/false. */
-export function confirmDialog({ title, body, ok = 'OK', danger = false }) {
+export function confirmDialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = false }) {
   return new Promise((resolve) => {
     let answered = false;
     const answer = (v, close) => { answered = true; resolve(v); close(); };
     sheet(title, (close) => h('div', { class: 'sheet-body' },
       ...(Array.isArray(body) ? body : [body]).map((p) => h('p', { class: 'muted' }, p)),
       h('div', { class: 'btn-row' },
-        h('button', { class: 'btn', type: 'button', onclick: () => answer(false, close) }, 'Cancel'),
+        h('button', { class: 'btn', type: 'button', onclick: () => answer(false, close) }, cancel),
         h('button', { class: `btn ${danger ? 'btn-danger' : 'btn-primary'}`, type: 'button', autofocus: true, onclick: () => answer(true, close) }, ok))),
     { onClose: () => { if (!answered) resolve(false); } });
   });

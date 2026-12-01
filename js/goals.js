@@ -59,14 +59,20 @@ export function maxWithdrawal(goalAdds, goalId, bucketId, excludeId = null) {
   return Math.max(0, sum(addsFor(goalAdds, goalId).filter((a) => a.id !== excludeId && (a.bucketId ?? null) === (bucketId ?? null))));
 }
 
-/** Everything a goal card shows. `period` (a month key or { from, to }) is "this month/cycle"; default: today's month. */
-export function goalSummary(goal, goalAdds, today, period = monthOf(today)) {
-  const saved = savedAmount(goalAdds, goal.id);
+/**
+ * Everything a goal card shows. `period` (a month key or { from, to }) is "this month/cycle"; default: today's month.
+ * `current`: the goal's real value (js/values.js) when one has been recorded; progress to the target then uses it.
+ * `saved` is always what was put in.
+ */
+export function goalSummary(goal, goalAdds, today, period = monthOf(today), current = null) {
+  const put = savedAmount(goalAdds, goal.id);
+  const saved = current ?? put;
   const targeted = hasTarget(goal);
   const month = period;
   const added = monthNet(goalAdds, goal.id, month);
   return {
-    saved,
+    saved: put,
+    worth: saved,
     targeted,
     target: targeted ? goal.target : null,
     pct: targeted ? Math.max(0, pctUsed(saved, goal.target)) : null,

@@ -95,6 +95,26 @@ await ev(`(async () => {
   await bill({ name: 'Credit card', type: 'cc', dueDate: d.addDays(today, 2), warnDays: 5, logExpense: false });
   await bill({ name: 'Internet', type: 'subscription', amount: 79900, dueDate: d.addDays(today, 12), categoryId: cats[11].id });
   await bill({ name: 'Health insurance', type: 'insurance', amount: 1800000, recurrence: 'yearly', dueDate: d.addDays(today, 80), warnDays: 14 });
+  // 1.5.0: modes and named cards (older entries stay Unspecified), the card bill not counted, templates, people,
+  // goal values (a gain; one stale), an asset and a loan.
+  const c1 = await s.saveInstrument({ name: 'Credit card 1', mode: 'credit' });
+  const c2 = await s.saveInstrument({ name: 'Credit card 2', mode: 'credit' });
+  const d1 = await s.saveInstrument({ name: 'Debit card', mode: 'debit' });
+  const modes = [['upi', null], ['credit', c1.id], ['upi', null], ['cash', null], ['credit', c2.id], ['debit', d1.id]];
+  for (const [i, e] of s.state.entries.slice(0, 50).entries()) await s.saveEntry({ ...e, mode: modes[i % 6][0], instrumentId: modes[i % 6][1] });
+  await s.setEntriesMode(s.state.entries.slice(50, 70).map((e) => e.id), 'unspecified'); // like expenses from before 1.5.0
+  const cc = cats.find((c) => c.name === 'CC Payment');
+  await s.saveEntry({ amount: 1250000, categoryId: cc.id, date: today, note: 'Card bill', mode: 'upi' });
+  await s.saveTemplate({ amount: 18000, categoryId: cats[3].id, note: 'Coffee', mode: 'credit', instrumentId: c1.id });
+  await s.saveTemplate({ amount: 4000, categoryId: cats[1].id, note: 'Metro', mode: 'upi' });
+  await s.saveTemplate({ amount: 250000, categoryId: cats[0].id, note: 'Weekly groceries', mode: 'cash' });
+  for (const n of ['Asha', 'Ravi K', 'Meera', 'Sam (college)', 'Neighbour uncle']) await s.addPerson(n);
+  await s.setPersonArchived(s.state.people.find((p) => p.name === 'Meera').id, true);
+  await s.saveSnapshot({ goalId: g[0].id, bucketId: 'b_sav', value: 3150000, date: d.addDays(today, -6) });
+  await s.saveSnapshot({ goalId: g[0].id, bucketId: 'b_fd', value: 3080000, date: d.addDays(today, -6) });
+  await s.saveSnapshot({ goalId: g[2].id, bucketId: null, value: 1860000, date: d.addDays(today, -50) });
+  await s.saveNetItem({ name: 'Savings account', kind: 'asset', value: 18500000, date: d.addDays(today, -3) });
+  await s.saveNetItem({ name: 'Bike loan', kind: 'loan', value: 3150000, date: d.addDays(today, -3) });
   await s.markExported();
   return true;
 })()`);
@@ -102,7 +122,8 @@ await ev(`(async () => {
 async function review(tag, w) {
   if (CHECKS) {
     const r = await ev(`(() => {
-      const out = { overflow: [], spill: [], small: [], emoji: [] };
+      const out = { overflow: [], spill: [], small: [], emoji: [], junk: [] };
+      for (const m of document.body.innerText.matchAll(/\b(null|undefined|NaN)\b/g)) out.junk.push(m[1]);
       if (document.documentElement.scrollWidth > innerWidth || innerWidth !== ${w}) out.overflow.push('page ' + document.documentElement.scrollWidth + ' / ' + innerWidth);
       for (const el of document.querySelectorAll('body *')) {
         if (el.closest('.sr-only, .chips-scroll')) continue;
@@ -115,7 +136,8 @@ async function review(tag, w) {
       }
       for (const el of document.querySelectorAll('button, a[href], input:not([type=hidden]):not(.sr-only), select, summary, [role=button]')) {
         if (el.closest('.sr-only') || el.disabled || el.tabIndex === -1 && el.tagName === 'INPUT') continue;
-        const b = el.getBoundingClientRect();
+        // A checkbox inside its <label> is tapped through the whole label: measure that.
+        const b = (el.type === 'checkbox' && el.closest('label') ? el.closest('label') : el).getBoundingClientRect();
         if (b.width === 0 || b.height === 0) continue;
         if (b.width < 44 - 0.5 || b.height < 44 - 0.5) out.small.push((el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.className) + ' ' + Math.round(b.width) + '×' + Math.round(b.height));
       }
@@ -126,6 +148,7 @@ async function review(tag, w) {
     check(r.overflow.length === 0, `${tag}: no horizontal overflow ${r.overflow.slice(0, 3).join(', ')}`);
     check(r.spill.length === 0, `${tag}: nothing spills out of a card ${r.spill.slice(0, 3).join(', ')}`);
     check(r.small.length === 0, `${tag}: every control is at least 44×44 ${r.small.slice(0, 4).join(' | ')}`);
+    check(r.junk.length === 0, `${tag}: no “null”, “undefined” or “NaN” shown ${r.junk.slice(0, 3).join(' ')}`);
     check(r.emoji.length === 0, `${tag}: no emoji in rendered text ${r.emoji.slice(0, 3).join(' | ')}`);
   }
   if (SHOTS) {
@@ -143,6 +166,7 @@ async function review(tag, w) {
 const SCREENS = [
   ['home', '#/'], ['add', '#/add'], ['history', '#/history'], ['insights', '#/insights'], ['insights-savings', '#/insights?t=savings'],
   ['goals', '#/goals'], ['bills', '#/bills'], ['plan', '#/plan'], ['month', '#/month'], ['income', '#/income'], ['settings', '#/settings'],
+  ['networth', '#/networth'], ['year', '#/year'], ['goal', 'GOAL'], ['people', '#/people'], ['history-unspecified', '#/history?pm=unspecified'],
 ];
 const EMOJI = /\p{Extended_Pictographic}/u;
 
@@ -153,7 +177,8 @@ for (const theme of THEMES) {
     await send('Page.navigate', { url: BASE });
     await sleep(1500);
     for (const [name, hash] of SCREENS) {
-      await ev(`location.hash = ${JSON.stringify(hash)}; true`);
+      const to = hash === 'GOAL' ? await ev(`import('./js/store.js').then((s) => '#/goal/' + s.state.goals[0].id)`) : hash;
+      await ev(`location.hash = ${JSON.stringify(to)}; true`);
       await sleep(600);
       await ev(`window.scrollTo(0, 0); true`);
       await review(`${name}-${w}-${theme}`, w);

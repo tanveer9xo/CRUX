@@ -2,6 +2,7 @@
 import { h, icon, badge, bar, ring, statusText } from '../ui.js';
 import { needingAttention } from '../bills.js';
 import { goalSummary } from '../goals.js';
+import { goalValue } from '../values.js';
 import { needingConfirmation } from '../income.js';
 import { formatINR } from '../money.js';
 import { todayYmd, monthOf, dayLabel } from '../dates.js';
@@ -146,10 +147,10 @@ function goalsStrip(today) {
   return h('section', { class: 'goal-strip', id: 'goal-strip', 'aria-labelledby': 'h-goals' },
     h('div', { class: 'section-head' }, h('h2', { id: 'h-goals' }, 'Goals'), h('a', { href: '#/goals', class: 'link' }, goals.length > shown.length ? `See all ${goals.length}` : 'Open')),
     h('ul', { class: 'strip-list' }, shown.map((g) => {
-      const s = goalSummary(g, state.goalAdds, today, periods().current());
-      return h('li', {}, h('a', { class: 'strip-row', href: `#/goal/${g.id}`, 'aria-label': `${g.name}: ${formatINR(s.saved)}${s.targeted ? ` of ${formatINR(s.target)}, ${s.pct}%` : ', no target'}` },
+      const s = goalSummary(g, state.goalAdds, today, periods().current(), goalValue(g, state.goalAdds, state.snapshots, '9999-12-31', today).value);
+      return h('li', {}, h('a', { class: 'strip-row', href: `#/goal/${g.id}`, 'aria-label': `${g.name}: ${formatINR(s.worth)}${s.targeted ? ` of ${formatINR(s.target)}, ${s.pct}%` : ', no target'}` },
         h('span', { class: 'strip-top' }, h('span', { class: 'strip-name' }, badge(g, 'badge badge-small'), h('span', {}, g.name)),
-          h('span', { class: 'num strip-amt' }, formatINR(s.saved, { decimals: 'never' }), s.targeted ? h('span', { class: 'muted' }, ` / ${formatINR(s.target, { decimals: 'never' })}`) : null)),
+          h('span', { class: 'num strip-amt' }, formatINR(s.worth, { decimals: 'never' }), s.targeted ? h('span', { class: 'muted' }, ` / ${formatINR(s.target, { decimals: 'never' })}`) : null)),
         s.targeted ? h('div', { class: `bar bar-thin ${s.reached ? 'bar-done' : ''}` }, h('div', { class: 'bar-fill', style: { width: `${Math.min(100, s.pct)}%` } })) : h('span', { class: 'muted small' }, 'No target set')));
     })));
 }

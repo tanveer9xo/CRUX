@@ -2,7 +2,8 @@
 import { h, icon, badge, sheet } from '../ui.js';
 import { formatINR } from '../money.js';
 import { monthLabel, addMonths, dayLabel } from '../dates.js';
-import { catById } from '../store.js';
+import { catById, instrumentById } from '../store.js';
+import { modeInfo, isCardBillCategory } from '../modes.js';
 import { go } from '../router.js';
 
 /** ‹ November 2026 › — `min`/`max` (month keys) disable the arrows at the ends. */
@@ -16,16 +17,27 @@ export function monthNav(month, onChange, { min, max } = {}) {
 }
 
 /** One expense as a tappable row that opens it for editing. */
-export function entryRow(e, { showDate = false } = {}) {
+export function entryRow(e, { showDate = false, select = null } = {}) {
   const cat = catById(e.categoryId);
   const name = cat?.name ?? 'Deleted category';
-  const sub = [showDate ? dayLabel(e.date) : null, e.note || null].filter(Boolean).join(' · ');
-  return h('li', {},
-    h('button', { class: 'entry', type: 'button', onclick: () => go(`#/entry/${e.id}`), 'aria-label': `${formatINR(e.amount)}, ${name}${sub ? `, ${sub}` : ''}. Edit` },
-      badge(cat),
-      h('span', { class: 'entry-text' }, h('span', { class: 'entry-cat' }, name), sub && h('span', { class: 'entry-note' }, sub)),
-      h('span', { class: 'entry-amt num' }, formatINR(e.amount)),
-      icon('right', 'ic chev')));
+  const m = modeInfo(e.mode);
+  const inst = e.instrumentId ? instrumentById(e.instrumentId)?.name : null;
+  const paid = inst ? `${m.label} (${inst})` : m.label;
+  const sub = [showDate ? dayLabel(e.date) : null, paid, e.note || null].filter(Boolean).join(' · ');
+  const flag = e.excluded ? (isCardBillCategory(cat) ? 'Card bill: not counted as spending' : 'Not counted as spending') : null;
+  const label = `${formatINR(e.amount)}, ${name}, ${sub}${flag ? `. ${flag}` : ''}`;
+  const inner = [
+    select ? h('input', { type: 'checkbox', class: 'entry-check', checked: select.checked(e.id), tabindex: '-1', 'aria-hidden': 'true' }) : badge(cat),
+    h('span', { class: 'entry-text' }, h('span', { class: 'entry-cat' }, name),
+      h('span', { class: 'entry-note' }, icon(m.icon, 'ic mode-ic'), sub),
+      flag ? h('span', { class: 'entry-flag' }, flag) : null),
+    h('span', { class: 'entry-amt num' }, formatINR(e.amount)),
+    select ? null : icon('right', 'ic chev'),
+  ];
+  // In select mode (History → Select) a tap ticks the row instead of opening it.
+  return h('li', {}, select
+    ? h('button', { class: `entry${e.excluded ? ' entry-excluded' : ''}`, type: 'button', role: 'checkbox', 'aria-checked': String(select.checked(e.id)), 'aria-label': label, dataset: { id: e.id }, onclick: () => select.toggle(e.id) }, ...inner)
+    : h('button', { class: `entry${e.excluded ? ' entry-excluded' : ''}`, type: 'button', onclick: () => go(`#/entry/${e.id}`), 'aria-label': `${label}. Edit`, dataset: { id: e.id } }, ...inner));
 }
 
 /** An "up 12%" style change pill. More spending reads as amber, less as green; always with an arrow and words. */
@@ -46,6 +58,8 @@ const MENU = [
   ['#/month', 'Month plan', 'month', 'Income minus budgets and goals, leftover, allocate'],
   ['#/income', 'Income', 'income', 'What came in, and recurring income like salary'],
   ['#/insights', 'Insights', 'chart', 'Spending against last month, trends, budget progress'],
+  ['#/networth', 'Net worth', 'scale', 'Goals’ current values, assets and loans, 6-month trend'],
+  ['#/year', 'Year', 'calendar', 'Income, spending and savings for the year'],
   ['#/plan', 'Plan', 'plan', 'Categories and monthly budgets'],
   ['#/settings', 'Settings', 'gear', 'Backup, install, updates, reset'],
 ];

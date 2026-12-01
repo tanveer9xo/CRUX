@@ -186,7 +186,7 @@ await tap('.tab-add');
 check(await ev(`document.activeElement?.id === 'amount'`), 'tap 1 (+) opens Add with the amount field focused');
 await typeText('1250.5');
 // 18 chips: all inside the screen, none cut off, none overlapping, and Save pinned in view above the tab bar.
-const chipBox = await ev(`(() => { const r = [...document.querySelectorAll('.add-form .chip[role=radio]')].map((c) => { const b = c.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, clipped: c.scrollWidth > c.clientWidth + 1 }; }); return r; })()`);
+const chipBox = await ev(`(() => { const r = [...document.querySelectorAll('.add-form .cat-grid .chip[role=radio]')].map((c) => { const b = c.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, clipped: c.scrollWidth > c.clientWidth + 1 }; }); return r; })()`);
 check(chipBox.length === 18 && chipBox.every((c) => c.l >= 0 && c.r <= 390 && !c.clipped), 'Add: all 18 chips fit within the screen width, none clipped');
 const overlap = chipBox.some((a, i) => chipBox.some((b, j) => j > i && a.l < b.r - 1 && b.l < a.r - 1 && a.t < b.b - 1 && b.t < a.b - 1));
 check(!overlap, 'Add: no chips overlap');
@@ -252,7 +252,7 @@ await ev(`(async () => {
     for (let d = 1; d <= last; d += 2) {
       const c = cats[(d + back) % cats.length];
       const amount = (((d * 37 + back * 53 + k++ * 11) % 90) + 10) * 1000 + (k % 3 === 0 ? 50 : 0);
-      await store.saveEntry({ amount, categoryId: c.id, date: m + '-' + String(d).padStart(2, '0'), note: k % 4 === 0 ? 'sample note ' + k : '' });
+      await store.saveEntry({ amount, categoryId: c.id, date: m + '-' + String(d).padStart(2, '0'), note: k % 4 === 0 || (back === 0 && d === 1) ? 'sample note ' + k : '' }); // the 1st always has one, so the current cycle has a note to search for on any date
     }
   }
   return true;
@@ -312,7 +312,7 @@ check((await text('main h1')) === 'Goals', 'Goals: one tap from the tab bar');
 await click('.tabbar [data-tab=bills]');
 check((await text('main h1')) === 'Bills', 'Bills: one tap from the tab bar');
 await click('#menu-btn');
-check((await ev(`[...document.querySelectorAll('.menu-item strong')].map((e) => e.textContent).join(',')`)) === 'Month plan,Income,Insights,Plan,Settings', 'menu in the header holds Month plan, Income, Insights, Plan and Settings');
+check((await ev(`[...document.querySelectorAll('.menu-item strong')].map((e) => e.textContent).join(',')`)) === 'Month plan,Income,Insights,Net worth,Year,Plan,Settings', 'menu in the header holds Month plan, Income, Insights, Net worth, Year, Plan and Settings');
 await shot('15-menu');
 await clickText('.menu-item', 'Insights');
 check((await text('main h1')) === 'Insights', 'Insights: reached from the menu');
@@ -757,7 +757,7 @@ check(backup.app === 'crux' && backup.entries.length === count && backup.entries
 const gN = (await idb('goals')).length;
 const aN = (await idb('goalAdds')).length;
 const bN = (await idb('bills')).length;
-check(backup.schema === 4 && backup.goals.length === gN && backup.goalAdds.length === aN && backup.bills.length === bN && gN >= 3 && aN >= 3 && bN >= 3, `the backup also holds ${gN} goals, ${aN} goal entries and ${bN} bills (schema 4)`);
+check(backup.schema === 5 && backup.goals.length === gN && backup.goalAdds.length === aN && backup.bills.length === bN && gN >= 3 && aN >= 3 && bN >= 3, `the backup also holds ${gN} goals, ${aN} goal entries and ${bN} bills (schema 5)`);
 const iN = (await idb('income')).length;
 const sN = (await idb('incomeSources')).length;
 check(backup.income.length === iN && backup.incomeSources.length === sN && iN >= 2 && sN >= 1 && backup.income.every((e) => Number.isInteger(e.amount) && e.amount > 0), `the backup holds ${iN} income entries and ${sN} recurring income source(s), as integer paise`);
@@ -1052,6 +1052,331 @@ await click('#period-month');
 await sleep(500);
 check(norm(await idb('budgets')) === calBudgetsBefore && (await idb('meta')).find((m) => m.key === 'periodSettings').value.mode === 'month', 'switching back to Calendar month restores the month budgets exactly');
 
+// ---- 1.5.0: payment method, templates, exclusion, goal values, ETA, net worth, year, CSV (all on pay cycles) ----
+await nav('#/settings');
+await click('#period-cycle');
+await sleep(600);
+if (await ev(`!!document.getElementById('migration-apply')`)) { await click('#migration-apply'); await sleep(600); }
+check(await pageDates(`s.cycleMode()`), '1.5.0 checks run on pay cycles');
+const MODE_IDS5 = ['cash', 'upi', 'credit', 'debit', 'unspecified'];
+check((await idb('entries')).every((e) => MODE_IDS5.includes(e.mode) && typeof e.excluded === 'boolean'), 'every expense has a payment mode and a count-in-spending flag');
+check((await idb('entries')).some((e) => e.mode === 'unspecified'), 'expenses from the older backups imported above are “Unspecified” (not guessed)');
+const curSpend = () => ev(`import('./js/store.js').then((s) => import('./js/insights.js').then((i) => { const p = s.periods().current(); return i.spendBetween(s.state.entries, p.from, p.to).total; }))`);
+
+// Settings → Payment methods: nicknames only; anything like a card number is refused.
+await nav('#/settings');
+await click('#inst-add');
+await setVal('#inst-name', '4111 1111 1111 1111');
+await click('#inst-mode [data-mode=credit]');
+await click('#inst-save');
+check((await text('#inst-err')).includes('looks like a card or account number') && (await idb('instruments')).length === 0, 'a card number is refused with a clear message, and nothing is saved');
+await shot('49-card-number-refused');
+await setVal('#inst-name', 'Credit card 1');
+await click('#inst-save');
+await sleep(300);
+for (const [nm, md] of [['Credit card 2', 'credit'], ['Debit card', 'debit']]) {
+  await click('#inst-add');
+  await setVal('#inst-name', nm);
+  await click(`#inst-mode [data-mode=${md}]`);
+  await click('#inst-save');
+  await sleep(300);
+}
+const insts = await idb('instruments');
+const instId = (nm) => insts.find((x) => x.name === nm)?.id;
+check(insts.length === 3 && insts.filter((x) => x.mode === 'credit').length === 2 && (await text('#inst-list')).includes('Debit card'), 'Settings → Payment methods: two credit cards and a debit card, by nickname');
+
+// Add: four mode chips directly under the categories, last used preselected; a second selector only with 2+ cards.
+await tap('.tab-add');
+check(await ev(`document.querySelector('.add-form .cat-grid').nextElementSibling?.id === 'mode' && document.querySelectorAll('#mode .mode-chip').length === 4`), 'Add shows a row of four modes directly under the category chips');
+check(JSON.stringify(await ev(`[...document.querySelectorAll('#mode .mode-chip')].map((b) => b.getAttribute('aria-label'))`)) === JSON.stringify(['Cash', 'UPI', 'Credit card', 'Debit card']), 'the modes are Cash, UPI, Credit card, Debit card');
+check((await ev(`document.querySelector('#mode [aria-checked=true]')?.dataset.mode`)) === (await pageDates(`s.state.lastMode`)), 'the last-used mode is preselected');
+await typeText('240');
+await tap('.add-form .chip[role=radio]');
+await tap('#mode [data-mode=credit]');
+check(!(await ev(`document.getElementById('instrument').hidden`)) && (await ev(`document.querySelectorAll('#instrument .chip').length`)) === 2, 'Credit card has two named cards, so a second small selector appears');
+await tap(`#instrument [data-inst="${instId('Credit card 2')}"]`);
+await setVal('#note', 'Coffee beans');
+await click('#as-template');
+await shot('50-add-mode');
+await tap('.add-form button[type=submit]');
+await sleep(400);
+const ent15 = (await idb('entries')).find((e) => e.note === 'Coffee beans');
+check(ent15?.mode === 'credit' && ent15.instrumentId === instId('Credit card 2') && ent15.amount === 24000 && ent15.excluded === false, 'saved as Credit card (Credit card 2), counted in spending');
+const meta15 = await idb('meta');
+check(meta15.find((m) => m.key === 'lastMode')?.value === 'credit' && meta15.find((m) => m.key === 'lastInstruments')?.value.credit === instId('Credit card 2'), 'the mode and the card are remembered for next time');
+const tpls = await idb('templates');
+check(tpls.length === 1 && tpls[0].mode === 'credit' && tpls[0].instrumentId === instId('Credit card 2') && tpls[0].note === 'Coffee beans', 'the template remembers the mode and the card');
+// 3 taps: +, a category, Save, with the mode row in place (last used: Credit card 2).
+let nBefore = (await idb('entries')).length;
+await tap('.tab-add');
+check((await ev(`document.querySelector('#mode [aria-checked=true]')?.dataset.mode`)) === 'credit' && (await ev(`document.querySelector('#instrument [aria-checked=true]')?.dataset.inst`)) === instId('Credit card 2'), 'Add now starts on Credit card, Credit card 2');
+await typeText('75');
+await tap('.add-form .cat-grid .chip');
+await tap('.add-form button[type=submit]');
+await sleep(400);
+let newest = (await idb('entries')).sort((a, b) => b.createdAt - a.createdAt)[0];
+check((await idb('entries')).length === nBefore + 1 && newest.amount === 7500 && newest.mode === 'credit' && newest.instrumentId === instId('Credit card 2'), '3 taps (+, category, Save) with the mode row: the last-used mode and card are saved');
+// 3 taps with a template: +, template, Save.
+nBefore = (await idb('entries')).length;
+await tap('.tab-add');
+check(await ev(`[...document.querySelectorAll('#note-list option')].some((o) => o.value === 'Coffee beans')`), 'note autocomplete offers past notes');
+await shot('51-add-templates');
+await tap('#templates .tpl');
+await tap('.add-form button[type=submit]');
+await sleep(400);
+check((await idb('entries')).length === nBefore + 1 && (await idb('entries')).filter((e) => e.note === 'Coffee beans').every((e) => e.mode === 'credit' && e.amount === 24000), '3 taps with a template: +, the template chip, Save');
+// One debit card: no second selector, and it's used.
+await tap('.tab-add');
+await typeText('60');
+await tap('.add-form .cat-grid .chip');
+await tap('#mode [data-mode=debit]');
+check(await ev(`document.getElementById('instrument').hidden`), 'with a single debit card, no second selector');
+await tap('.add-form button[type=submit]');
+await sleep(400);
+newest = (await idb('entries')).sort((a, b) => b.createdAt - a.createdAt)[0];
+check(newest.mode === 'debit' && newest.instrumentId === instId('Debit card'), 'and that card is recorded');
+// Note autocomplete brings back the mode used with that note.
+await tap('.tab-add');
+check((await ev(`document.querySelector('#mode [aria-checked=true]')?.dataset.mode`)) === 'debit', 'Add starts on Debit card (the last one used)');
+await setVal('#note', 'Coffee beans');
+check((await ev(`document.querySelector('#mode [aria-checked=true]')?.dataset.mode`)) === 'credit' && (await ev(`document.querySelector('#instrument [aria-checked=true]')?.dataset.inst`)) === instId('Credit card 2'), 'picking a past note brings back its mode and card');
+await click('.page-head .icon-btn');
+
+// Count in spending: a CC Payment category that doesn't count, and a per-expense override.
+await nav('#/plan');
+await ev(`[...document.querySelectorAll('main .btn-wide')].find((b) => b.textContent.includes('Add category')).click(); true`);
+await sleep(300);
+await setVal('#cat-name', 'CC Payment');
+await click('#cat-counts');
+await clickTop('Add category');
+await sleep(400);
+const ccCat = (await idb('categories')).find((c) => c.name === 'CC Payment');
+check(ccCat?.countInSpending === false, 'a category can be set not to count in spending (CC Payment)');
+const spent0 = await curSpend();
+await tap('.tab-add');
+await typeText('9000');
+await click(`.add-form .cat-grid [data-id="${ccCat.id}"]`);
+check(!(await ev(`document.getElementById('counted').checked`)) && (await text('#count-hint')).startsWith('Card bill: not counted as spending'), 'picking CC Payment unticks “Count in spending” and says why');
+await tap('#mode [data-mode=upi]');
+await setVal('#note', 'Card bill');
+await shot('52-add-card-bill');
+await click('.add-form button[type=submit]');
+await sleep(400);
+check((await idb('entries')).some((e) => e.note === 'Card bill' && e.excluded && e.amount === 900000) && (await curSpend()) === spent0, 'the card bill is saved but changes no spending total');
+await tap('.tab-add');
+await typeText('333');
+await tap('.add-form .cat-grid .chip');
+await click('#counted');
+await click('.add-form button[type=submit]');
+await sleep(400);
+check((await idb('entries')).some((e) => e.amount === 33300 && e.excluded) && (await curSpend()) === spent0, 'any single expense can be left out of spending');
+const budgetSpent = await ev(`import('./js/store.js').then((s) => import('./js/insights.js').then((i) => { const p = s.periods().current(); return i.progress(s.planFor(p.key), i.spendBetween(s.state.entries, p.from, p.to).byCat).total.spent; }))`);
+check(budgetSpent === spent0, 'budgets ignore them too');
+await nav('#/');
+check((await ev(`[...document.querySelectorAll('.entry-flag')].map((e) => e.textContent)`)).includes('Card bill: not counted as spending'), 'the card bill is labelled “Card bill: not counted as spending”');
+
+// History: mode in each row, a mode filter, and bulk-setting the Unspecified ones.
+await nav('#/history');
+check(await ev(`[...document.querySelectorAll('.entry .entry-note')].some((e) => e.textContent.includes('Credit card (Credit card 2)') && e.querySelector('svg'))`), 'History rows show the mode (with an icon) and the card');
+await nav('#/history?all=1');
+const unspecBefore = (await idb('entries')).filter((e) => e.mode === 'unspecified').map((e) => e.id).sort();
+await nav('#/history?pm=unspecified');
+const shownUnspec = await ev(`[...document.querySelectorAll('.history-list .entry')].map((b) => b.dataset.id)`);
+check(shownUnspec.length === unspecBefore.length && shownUnspec.slice().sort().join() === unspecBefore.join(), `the Unspecified filter lists every expense without a mode, in every cycle (${shownUnspec.length})`);
+await click('#select-btn');
+check((await text('#picked-count')) === `${shownUnspec.length} selected`, 'Select picks every Unspecified expense shown');
+await click(`.history-list .entry[data-id="${shownUnspec[0]}"]`);
+check((await text('#picked-count')) === `${shownUnspec.length - 1} selected`, 'tapping a row unticks it');
+await click(`.history-list .entry[data-id="${shownUnspec[0]}"]`);
+await shot('53-history-select');
+await click('#set-mode');
+await click('#bulk-mode [data-mode=cash]');
+await shot('54-bulk-set');
+await click('#bulk-save');
+await sleep(400);
+const afterBulk = await idb('entries');
+check(shownUnspec.every((id) => afterBulk.find((e) => e.id === id).mode === 'cash') && afterBulk.filter((e) => e.mode === 'unspecified').length === unspecBefore.length - shownUnspec.length, 'Set mode changes exactly the selected expenses');
+await click('.toast-btn');
+await sleep(400);
+check((await idb('entries')).filter((e) => e.mode === 'unspecified').length === unspecBefore.length, 'Undo puts them back');
+await nav('#/history?pm=unspecified');
+await click('#select-btn');
+await click('#set-mode');
+await click('#bulk-mode [data-mode=cash]');
+await click('#bulk-save');
+await sleep(400);
+await nav('#/history?pm=credit');
+check(await ev(`[...document.querySelectorAll('.history-list .entry')].length >= 3 && [...document.querySelectorAll('.history-list .entry .entry-note')].every((e) => e.textContent.includes('Credit card'))`), 'the Credit card filter shows only credit card expenses');
+await shot('55-history-modes');
+
+// Insights: the split by mode for this cycle and the last, and the credit card spend.
+await nav('#/insights');
+const split = await ev(`import('./js/store.js').then((s) => import('./js/modes.js').then((m) => { const P = s.periods(); const c = P.current(); const w = P.toDate(c); return { a: m.modeSplit(s.state.entries, w.current.from, w.current.to), b: m.modeSplit(s.state.entries, w.prevPeriod.from, w.prevPeriod.to) }; }))`);
+const cc = await text('#cc-spend');
+check(cc.startsWith('Credit card spend this cycle') && cc.replace(/[^\d]/g, '') === String(Math.round(split.a.credit / 100)), `“Credit card spend this cycle” is shown (${cc.replace('Credit card spend this cycle', '')})`);
+check((await ev(`document.querySelectorAll('#mode-split [data-mode]').length`)) >= 4 && (await text('#mode-split')).includes('Last cycle'), 'the split lists every mode for this cycle and the last');
+check(await ev(`import('./js/store.js').then((s) => import('./js/modes.js').then((m) => import('./js/insights.js').then((i) => { const w = s.periods().toDate(s.periods().current()); const a = m.modeSplit(s.state.entries, w.current.from, w.current.to); return a.total === i.spendBetween(s.state.entries, w.current.from, w.current.to).total && a.credit === s.state.entries.filter((e) => e.mode === 'credit' && !e.excluded && e.date >= w.current.from && e.date <= w.current.to).reduce((t, e) => t + e.amount, 0); })))`), 'the split adds up to spending (uncounted expenses left out), per cycle');
+await shot('56-insights-modes');
+
+// People: add, search, rename, archive, merge; names are text only.
+await nav('#/settings');
+await click('#people-link');
+await sleep(300);
+for (const nm of ['Asha', 'Ravi', '<img src=x onerror=window.__xss=9>']) {
+  await setVal('#people-search', nm);
+  await click('#people-add');
+  await sleep(300);
+}
+check((await idb('people')).length === 3 && !(await ev(`!!document.querySelector('.people img')`)) && (await text('#people-list')).includes('<img src=x onerror=window.__xss=9>') && !(await ev(`window.__xss === 9`)), 'People: names are added and shown as text, never HTML');
+await setVal('#people-search', 'asha');
+await click('#people-add');
+check((await text('#people-err')) === 'Asha is already in your list.', 'a duplicate name is refused');
+await setVal('#people-search', 'Ra');
+check((await ev(`[...document.querySelectorAll('#people-list .person-name')].map((e) => e.textContent).join()`)) === 'Ravi', 'search narrows the list as you type');
+await setVal('#people-search', '');
+const pid = async (nm) => (await idb('people')).find((p) => p.name === nm)?.id;
+await click(`#people-list [data-id="${await pid('Ravi')}"] .icon-btn`);
+await setVal('#person-name', 'Ravi K');
+await click('#person-save');
+await sleep(300);
+check((await idb('people')).some((p) => p.name === 'Ravi K') && (await text('#people-list')).includes('Ravi K'), 'rename updates the name');
+await shot('57-people');
+// The picker: search with autocomplete, and Add new.
+await ev(`import('./js/views/people.js').then((m) => { m.personPicker({ onPick: (p) => { window.__picked = p.name; } }); return true; })`);
+await sleep(300);
+await setVal('#person-picker-search', 'as');
+check((await ev(`[...document.querySelectorAll('#person-picker-list .pick-row')].map((b) => b.textContent).join('|')`)).startsWith('AAsha'), 'the person picker autocompletes as you type');
+await setVal('#person-picker-search', 'Meera');
+await shot('58-person-picker');
+await click('#person-picker-add');
+await sleep(300);
+check((await ev(`window.__picked`)) === 'Meera' && (await idb('people')).some((p) => p.name === 'Meera'), '“Add new” in the picker adds the person and picks them');
+await nav('#/people');
+// Archive hides; history is kept (the record stays, marked archived).
+await click(`#people-list [data-id="${await pid('Meera')}"] .icon-btn`);
+await click('#person-archive');
+await sleep(300);
+check((await idb('people')).find((p) => p.name === 'Meera')?.archived === true && !(await text('#people-list')).includes('Meera') && (await text('.archived')).includes('Meera'), 'archive hides a person but keeps them');
+// Merge Ravi K into Asha, with a confirmation.
+await click(`#people-list [data-id="${await pid('Ravi K')}"] .icon-btn`);
+await click('#person-merge');
+await sleep(300);
+await click(`#person-picker-list [data-id="${await pid('Asha')}"]`);
+check((await text('.sheet h2')) === 'Merge Ravi K into Asha?', 'merge asks for confirmation');
+await clickTop('Merge');
+await sleep(300);
+check((await idb('people')).map((p) => p.name).sort().join('|') === '<img src=x onerror=window.__xss=9>|Asha|Meera', 'merging removes the merged person');
+
+// Goal values: contributed vs current value, gain or loss, never spending.
+const spentAfter = await curSpend();
+const g15 = await ev(`import('./js/store.js').then((s) => { const g = s.state.goals.find((x) => !x.archived && s.state.goalAdds.some((a) => a.goalId === x.id)); return g ? { id: g.id, name: g.name, buckets: g.buckets.length } : null; })`);
+check(!!g15, `a goal with money in it to test values on (${g15?.name})`);
+const addsBefore15 = norm(await idb('goalAdds'));
+const putIn = await ev(`import('./js/store.js').then((s) => s.state.goalAdds.filter((a) => a.goalId === ${JSON.stringify(g15.id)}).reduce((t, a) => t + a.amount, 0))`);
+await nav(`#/goal/${g15.id}`);
+await clickText('.value-btn', 'Update current value');
+check(!!(await ev(`!!document.getElementById('gv-save')`)), 'Update current value opens a sheet (one line per bucket)');
+const lines = await ev(`document.querySelectorAll('.value-inputs input').length`);
+// Enter a value 10% above what was put in, on the first line only; the other lines keep theirs.
+const firstSlot = await ev(`document.querySelector('.value-inputs input').dataset.bucket`);
+const slotPut = await ev(`import('./js/store.js').then((s) => s.state.goalAdds.filter((a) => a.goalId === ${JSON.stringify(g15.id)} && (a.bucketId ?? '') === ${JSON.stringify(firstSlot)}).reduce((t, a) => t + a.amount, 0))`);
+const newVal = Math.round(slotPut * 1.1) + 100000;
+await setVal('#gv-0', (newVal / 100).toFixed(2));
+await shot('54-goal-value-sheet');
+await click('#gv-save');
+await sleep(500);
+const snaps = await idb('snapshots');
+check(snaps.length === 1 && snaps[0].value === newVal && snaps[0].goalId === g15.id && (snaps[0].bucketId ?? '') === firstSlot, `the value is stored as a dated snapshot (${lines} line${lines === 1 ? '' : 's'} offered, 1 filled)`);
+check(norm(await idb('goalAdds')) === addsBefore15, 'a value update is not a goal add: what was put in is unchanged');
+const gainShown = Number(await ev(`document.querySelector('.goal-detail .gain')?.dataset.gain`));
+check(gainShown === newVal - slotPut && (await text('.goal-detail .gain')).includes('gain') && (await text('.goal-detail')).includes('Current value as of'), `the goal shows put in vs value and the gain (${gainShown} paise)`);
+check((await text('.goal-detail .goal-saved')).replace(/[^\d]/g, '') !== '' && Number(await ev(`import('./js/values.js').then((v) => import('./js/store.js').then((s) => v.goalValue(s.goalById(${JSON.stringify(g15.id)}), s.state.goalAdds, s.state.snapshots).value))`)) === putIn - slotPut + newVal, 'the current value is the snapshot plus the other slots');
+check(await ev(`import('./js/store.js').then((s) => import('./js/insights.js').then((i) => { const p = s.periods().current(); return i.spendBetween(s.state.entries, p.from, p.to).total; }))`) === spentAfter, 'value snapshots never count as spending');
+await shot('55-goal-value');
+// Stale after 35 days: a gentle prompt to update.
+await ev(`import('./js/store.js').then((s) => import('./js/dates.js').then((d) => s.saveSnapshot({ goalId: ${JSON.stringify(g15.id)}, bucketId: ${firstSlot ? JSON.stringify(firstSlot) : 'null'}, value: ${newVal}, date: d.addDays(d.todayYmd(), -40) })))`);
+await ev(`import('./js/store.js').then(async (s) => { const keep = s.state.snapshots.find((x) => x.date !== s.state.snapshots.reduce((m, y) => (y.date < m ? y.date : m), '9999')); await s.deleteSnapshot(keep.id); return true; })`);
+await nav(`#/goal/${g15.id}`);
+check((await text('.goal-detail .stale') ?? '').includes('40 days ago'), 'a value older than 35 days shows “Value last updated 40 days ago” with Update it');
+await shot('56-goal-stale');
+// ETA on goals with a target.
+const etaStates = await ev(`[...document.querySelectorAll('.eta')].map((e) => e.dataset.eta)`);
+await nav('#/goals');
+const etaAll = await ev(`[...document.querySelectorAll('.goal-card .eta')].map((e) => e.dataset.eta + ':' + e.textContent)`);
+check(etaAll.every((t) => /^(ok|not-enough-data|no-pace):Estimated finish|^no-pace:No estimate/.test(t)), `targeted goals show an estimate or “not enough data yet” (${etaAll.map((t) => t.split(':')[0]).join(', ') || 'none targeted'}${etaStates.length ? '' : ''})`);
+
+// Net worth: goals' values + assets − loans, as of the last update.
+await nav('#/networth');
+const nwGoals = await ev(`import('./js/values.js').then((v) => import('./js/store.js').then((s) => import('./js/dates.js').then((d) => v.netWorth({ goals: s.state.goals.filter((g) => !g.archived), goalAdds: s.state.goalAdds, snapshots: s.state.snapshots, items: [] }).total)))`);
+check((await text('#nw-asof')).startsWith('As of the last update'), 'Net worth says the values are as of the last update');
+await click('#nw-add');
+await click('#nw-loan');
+await setVal('#nw-name', 'Bike loan');
+await setVal('#nw-value', '50000');
+await click('#nw-save');
+await sleep(400);
+await click('#nw-add');
+await setVal('#nw-name', 'Savings account');
+await setVal('#nw-value', '20000');
+await click('#nw-save');
+await sleep(400);
+const nwTotal = await ev(`import('./js/store.js').then((s) => import('./js/values.js').then((v) => import('./js/dates.js').then((d) => v.netWorth({ goals: s.state.goals.filter((g) => !g.archived), goalAdds: s.state.goalAdds, snapshots: s.state.snapshots, items: s.state.netItems }).total)))`);
+check(nwTotal === nwGoals - 5000000 + 2000000 && (await idb('netItems')).length === 2, 'a loan is subtracted and an asset added to the total');
+check((await text('#nw-total')).replace(/[^\d−-]/g, '').length > 0 && (await ev(`document.querySelectorAll('.line-chart .nw-dot').length`)) === 6, 'the trend shows 6 cycles');
+const nwRows = await ev(`[...document.querySelectorAll('.networth a.entry .entry-amt')].map((e) => e.textContent)`);
+await nav('#/goals');
+const goalRows = await ev(`[...document.querySelectorAll('.goal-card .goal-saved')].map((e) => e.textContent)`);
+check(nwRows.length >= 1 && nwRows.join() === goalRows.join(), `Net worth and Goals show the same goal values (${nwRows.join(', ')})`);
+await nav('#/networth');
+await shot('57-networth');
+
+// Year review.
+await nav('#/year');
+check((await text('#year-lede')).includes('so far') && !!(await text('#year-income')) && !!(await text('#year-rate')), 'the year screen shows income, spent, saved and the savings rate, marked as a partial year');
+check((await ev(`document.querySelectorAll('#year-table tbody tr').length`)) >= 1, 'and a row per cycle so far');
+await shot('58-year');
+await nav('#/year?y=1990');
+check((await text('#year-label')) === String(new Date().getFullYear()), 'a year before any data falls back to this year');
+
+// CSV: one ZIP with five files, header rows, ISO dates, rupees, formula-injection guarded.
+await tap('.tab-add');
+await typeText('1');
+await click('.add-form .chip[role=radio]');
+await setVal('#note', '=HYPERLINK("http://x","y")');
+await click('.add-form button[type=submit]');
+await sleep(300);
+await nav('#/settings');
+await shot('59-settings-csv');
+for (const f of readdirSync(DL)) if (f.endsWith('.zip') || f.endsWith('.csv')) rmSync(join(DL, f));
+await click('#csv-zip');
+let zipName = null;
+for (let i = 0; i < 40 && !zipName; i++) { await sleep(250); zipName = readdirSync(DL).find((f) => /^crux-csv-\d{4}-\d{2}-\d{2}\.zip$/.test(f)) ?? null; }
+check(!!zipName, `Export all as ZIP downloads ${zipName ?? 'nothing'}`);
+const { unzip } = await import('../../js/csv.js');
+const zipped = zipName ? unzip(new Uint8Array(readFileSync(join(DL, zipName)))) : {};
+check(['expenses.csv', 'income.csv', 'goal_adds.csv', 'value_snapshots.csv', 'bills.csv'].every((n) => typeof zipped[n] === 'string'), 'the ZIP holds the five CSV files');
+const exp = (zipped['expenses.csv'] ?? '').split('\r\n');
+check(exp[0] === 'date,amount_inr,category,payment_mode,card_or_account,note,counted_in_spending', 'expenses.csv starts with a header row');
+check(exp.some((l) => /^\d{4}-\d{2}-\d{2},240\.00,[^,]*,Credit card,Credit card 2,Coffee beans,yes$/.test(l)) && exp.some((l) => /,9000\.00,CC Payment,UPI,,Card bill,no$/.test(l)), 'rows have ISO dates, rupees with 2 decimals, the mode, the card and whether it counts');
+check(exp.some((l) => l.includes(`"'=HYPERLINK(""http://x"",""y"")"`)), 'a note starting with = is prefixed with an apostrophe (no formula runs in a spreadsheet)');
+check((zipped['value_snapshots.csv'] ?? '').split('\r\n')[0] === 'date,value_inr,goal,bucket' && (zipped['value_snapshots.csv'] ?? '').split('\r\n').length >= 2, 'value_snapshots.csv has the goal values');
+await click('[data-csv="income.csv"]');
+let one = null;
+for (let i = 0; i < 40 && !one; i++) { await sleep(250); one = readdirSync(DL).find((f) => /^crux-income-.*\.csv$/.test(f)) ?? null; }
+check(!!one && readFileSync(join(DL, one), 'utf8').startsWith('date,amount_inr,source,note'), 'a single CSV file can be exported on its own');
+
+// Backup round trip with everything new; an older backup keeps the values, items and templates here.
+const before15 = {};
+for (const st of ['entries', 'snapshots', 'netItems', 'templates', 'goalAdds', 'instruments', 'people', 'categories']) before15[st] = norm((await idb(st)).sort((a, b) => String(a.id).localeCompare(String(b.id))));
+const rt = await ev(`Promise.all([import('./js/backup.js'), import('./js/store.js')]).then(async ([b, s]) => { const r = b.parseBackup(JSON.stringify(s.exportData())); await s.importData(r.data, { keepGoalData: !r.hasGoalData, keepIncomeData: !r.hasIncomeData, hasValueData: r.hasValueData }); return { schema: JSON.parse(JSON.stringify(s.exportData())).schema, c: r.counts }; })`);
+let same = true;
+const diffs15 = [];
+for (const st of Object.keys(before15)) { const now = norm((await idb(st)).sort((a, b) => String(a.id).localeCompare(String(b.id)))); if (now !== before15[st]) { same = false; const A = JSON.parse(before15[st]); const B = JSON.parse(now); const i = A.findIndex((x, j) => norm(x) !== norm(B[j])); diffs15.push(`${st}: ${A.length}→${B.length} ${norm(A[i]).slice(0, 220)} ≠ ${norm(B[i]).slice(0, 220)}`); } }
+check(rt.schema === 5 && rt.c.snapshots === 1 && rt.c.netItems === 2 && rt.c.templates === 1 && rt.c.instruments === 3 && rt.c.people === 3 && same, `export → import round-trips modes, cards, count-in-spending flags, people, snapshots, net-worth items and templates exactly${diffs15.length ? ` (${diffs15.join(' | ')})` : ''}`);
+const old4 = await ev(`Promise.all([import('./js/backup.js'), import('./js/store.js')]).then(async ([b, s]) => { const f = JSON.parse(JSON.stringify(s.exportData())); f.schema = 4; delete f.snapshots; delete f.netItems; delete f.templates; delete f.instruments; delete f.people; for (const e of f.entries) { delete e.mode; delete e.instrumentId; delete e.excluded; } for (const c of f.categories) delete c.countInSpending; const r = b.parseBackup(JSON.stringify(f)); await s.importData(r.data, { keepGoalData: !r.hasGoalData, keepIncomeData: !r.hasIncomeData, hasValueData: r.hasValueData }); return r.ok && !r.hasValueData; })`);
+check(old4 && (await idb('snapshots')).length === 1 && (await idb('netItems')).length === 2 && (await idb('templates')).length === 1 && (await idb('instruments')).length === 3 && (await idb('people')).length === 3, 'importing a 1.4.0 backup keeps the goal values, items, templates, cards and people already here');
+check((await idb('entries')).every((e) => e.mode === 'unspecified' && e.instrumentId === null && e.excluded === (e.categoryId === ccCat.id)), 'its expenses come in as Unspecified; only the CC Payment ones are not counted');
+
 // ---- reset to starter categories: CRUX's data only; VANE's data on the same origin survives ----
 const vaneSnapshot = () => ev(`(async () => {
   const dbs = {};
@@ -1072,7 +1397,8 @@ await shot('12-settings-reset');
 await click('#reset-btn');
 check((await text('.sheet h2')) === 'Reset to starter categories?', 'Reset asks for confirmation first');
 check((await text('.sheet')).includes('Export a backup first') && (await text('.sheet')).includes(`${entriesBefore} expenses`), `the dialog suggests an Export and says how many expenses (${entriesBefore}) go`);
-check((await text('#reset-text')).includes(`${goalsBefore} goals (with ${addsBefore} entries), ${billsBefore} bills, ${incBefore} income entries and ${srcBefore} recurring income sources`), `the dialog also counts the goals (${goalsBefore}), their entries (${addsBefore}), bills (${billsBefore}) and income (${incBefore} entries, ${srcBefore} recurring) that go`);
+check((await text('#reset-text')).includes('1 goal value, 2 net-worth items, 1 template, 3 payment methods and 3 people'), 'the reset dialog also counts goal values, net-worth items, templates, payment methods and people');
+check((await text('#reset-text')).includes(`${goalsBefore} goals (with ${addsBefore} entries), ${billsBefore} bills, ${incBefore} income entries, 1 goal value, 2 net-worth items, 1 template, 3 payment methods and 3 people and ${srcBefore} recurring income sources`), `the dialog also counts the goals (${goalsBefore}), their entries (${addsBefore}), bills (${billsBefore}) and income (${incBefore} entries, ${srcBefore} recurring) that go`);
 await shot('13-reset-confirm');
 await clickText('.sheet .btn', 'Cancel');
 check((await idb('entries')).length === entriesBefore, 'Cancel leaves everything as it was');
@@ -1092,6 +1418,8 @@ check((await idb('budgets')).length === 1, 'after reset: a single month of budge
 const goals2 = (await idb('goals')).sort((a, b) => a.order - b.order);
 check(goals2.map((g) => g.name).join() === 'Emergency fund,Wedding fund,Long-term investments' && goals2.every((g) => g.target === 0 && g.buckets.length === 0 && !g.archived) && (await idb('goalAdds')).length === 0 && (await idb('bills')).length === 0, 'after reset: goals and bills are cleared, the 3 starter goals are back at ₹0');
 check((await idb('income')).length === 0 && (await idb('incomeSources')).length === 0, 'after reset: income and recurring income are cleared');
+check((await idb('snapshots')).length === 0 && (await idb('netItems')).length === 0 && (await idb('templates')).length === 0 && (await idb('instruments')).length === 0 && (await idb('people')).length === 0 && !(await idb('meta')).some((m) => m.key === 'lastMode' || m.key === 'lastInstruments'), 'after reset: goal values, net-worth items, templates, payment methods, people and the last mode are cleared');
+check((await idb('categories')).find((c) => c.name === 'CC Payment')?.countInSpending === false && (await idb('categories')).filter((c) => c.name !== 'CC Payment').every((c) => c.countInSpending === true), 'after reset: the starter CC Payment category doesn’t count in spending; the others do');
 check((await idb('meta')).every((m) => m.key !== 'lastExport') && cats2.every((c) => !cats.some((o) => o.id === c.id)), 'after reset: old ids and the last-export date are gone (a fresh start)');
 check(await ev(`localStorage.getItem('cruxLeftover') === null`), 'after reset: crux-prefixed localStorage keys are removed');
 check(await ev(`location.hash === '#/' && document.querySelector('.hero-amt').textContent === '₹0'`), 'after reset: back on Home showing ₹0');
@@ -1102,18 +1430,20 @@ check(await ev(`caches.keys().then((k) => k.some((n) => n.startsWith('crux-')))`
 await shot('14-after-reset');
 
 // ---- erase everything: also goals and bills, only CRUX's data, and nothing comes back on reload ----
+// Put some 1.5.0 data back so Erase has it to count and clear.
+await ev(`import('./js/store.js').then(async (s) => { await s.saveNetItem({ name: 'Erase me', kind: 'asset', value: 100, date: '2026-01-01' }); await s.addPerson('Erase me too'); await s.saveInstrument({ name: 'Erase card', mode: 'credit' }); return true; })`);
 await nav('#/settings');
 await clickText('.danger-zone .btn', 'Erase all data');
-check((await text('.sheet')).includes('goals') && (await text('.sheet')).includes('recurring income sources will be deleted') && (await text('.sheet')).includes('Only CRUX’s own data'), 'Erase confirms with the counts of goals and bills too');
+check((await text('.sheet')).includes('goals') && (await text('.sheet')).includes('1 net-worth item, 1 payment method and 1 person') && (await text('.sheet')).includes('recurring income sources will be deleted') && (await text('.sheet')).includes('Only CRUX’s own data'), 'Erase confirms with the counts of goals, bills and net-worth items too');
 await clickTop('Cancel');
 check((await idb('goals')).length === 3 && (await idb('categories')).length === 18, 'Cancel leaves everything');
 await clickText('.danger-zone .btn', 'Erase all data');
 await clickTop('Erase everything');
 await sleep(500);
-const stores = ['categories', 'budgets', 'entries', 'goals', 'goalAdds', 'bills', 'income', 'incomeSources'];
+const stores = ['categories', 'budgets', 'entries', 'goals', 'goalAdds', 'bills', 'income', 'incomeSources', 'snapshots', 'netItems', 'templates', 'instruments', 'people', 'cycles', 'cycleBudgets'];
 const counts = {};
 for (const st of stores) counts[st] = (await idb(st)).length;
-check(stores.every((st) => counts[st] === 0), `Erase empties all eight data stores (${JSON.stringify(counts)})`);
+check(stores.every((st) => counts[st] === 0), `Erase empties every data store (${JSON.stringify(counts)})`);
 check(JSON.stringify(await vaneSnapshot()) === JSON.stringify(vaneBefore), 'VANE’s data survives the erase untouched');
 await send('Page.reload');
 await sleep(1500);
@@ -1148,13 +1478,14 @@ await ev(`(async () => {
 await send('Page.navigate', { url: BASE });
 await sleep(2500);
 const dbInfo = await ev(`indexedDB.databases().then((d) => d.find((x) => x.name === 'crux'))`);
-check(dbInfo.version === 4, 'migration: the database upgraded from version 1 to 4');
+check(dbInfo.version === 5, 'migration: the database upgraded from version 1 to 5');
 check(await ev(`new Promise((ok) => { const r = indexedDB.open('crux'); r.onsuccess = () => { ok(['goals', 'goalAdds', 'bills', 'income', 'incomeSources'].every((s) => r.result.objectStoreNames.contains(s))); r.result.close(); }; })`), 'migration: the goals, goalAdds, bills, income and incomeSources stores exist');
 const mc = (await idb('categories')).sort((a, b) => a.order - b.order);
 check(mc.map((c) => c.id).join() === 'old_c1,old_c2', 'migration: both old categories are there, and the 18 starters were not added on top');
 check(mc.every((c) => c.icon === 'tag') && mc[0].emoji === '🏠' && mc[0].color === '#3987E5', 'migration: unmatched old categories get the tag icon; their emoji and colour are kept');
 const me = (await idb('entries')).sort((a, b) => a.id.localeCompare(b.id));
 check(me.map((e) => e.amount).join() === '125050,99900,5' && me[0].note === 'kept', 'migration: every old expense is intact, to the paise');
+check(me.every((e) => e.mode === 'unspecified' && e.excluded === false), 'migration: old expenses get mode Unspecified (not guessed), counted in spending');
 check((await idb('budgets'))[0].plan.old_c1 === 1000000 && (await idb('meta')).find((m) => m.key === 'lastExport').value === 1700000000000, 'migration: old budgets and the last-export date are intact');
 const mg = (await idb('goals')).sort((a, b) => a.order - b.order);
 check(mg.map((g) => g.name).join() === 'Emergency fund,Wedding fund,Long-term investments' && mg.every((g) => g.target === 0) && (await idb('bills')).length === 0, 'migration: the three starter goals appear at ₹0, with no bills');
@@ -1194,7 +1525,7 @@ await ev(`(async () => {
 })()`);
 await send('Page.navigate', { url: BASE });
 await sleep(2500);
-check((await ev(`indexedDB.databases().then((d) => d.find((x) => x.name === 'crux').version)`)) === 4, 'migration from 1.1.x: the database upgraded from version 2 to 4');
+check((await ev(`indexedDB.databases().then((d) => d.find((x) => x.name === 'crux').version)`)) === 5, 'migration from 1.1.x: the database upgraded from version 2 to 5');
 check((await idb('categories')).map((c) => c.id).join() === 'v2_c1' && (await idb('entries'))[0].amount === 333333 && (await idb('budgets'))[0].plan.v2_c1 === 2000000, 'migration from 1.1.x: categories, budgets and expenses intact');
 const v2g = await idb('goals');
 check(v2g[0].icon === 'tag' && /^#[0-9A-F]{6}$/i.test(v2g[0].color) && (await idb('categories'))[0].icon === 'tag', 'migration from 1.1.x: categories and goals gain an icon key and goals a colour');
@@ -1214,6 +1545,58 @@ check(mc2.length >= 1 && mc2.every((c) => c.source === 'rule') && (await idb('me
 check((await idb('cycleBudgets')).some((r) => r.plan.v2_c1 === 2000000) && norm(await idb('budgets')) === v2Budgets, 'month budgets are copied onto cycles, and the calendar budgets are kept');
 check((await idb('entries'))[0].amount === 333333 && (await idb('entries'))[0].date.endsWith('-02'), 'expenses keep their real dates');
 check(JSON.stringify(await vaneSnapshot()) === JSON.stringify(vaneBefore), 'VANE’s data is still untouched at the end');
+
+// ---- migration: a 1.4.0 install (database version 4, on pay cycles) upgrades to version 5 ----
+await send('Page.navigate', { url: `${ORIGIN}/VANE/` });
+await sleep(800);
+await ev(`(async () => {
+  await new Promise((ok, no) => { const r = indexedDB.deleteDatabase('crux'); r.onsuccess = () => ok(); r.onerror = () => no(r.error); });
+  await new Promise((ok, no) => {
+    const r = indexedDB.open('crux', 4);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      db.createObjectStore('categories', { keyPath: 'id' }); db.createObjectStore('budgets', { keyPath: 'month' });
+      db.createObjectStore('entries', { keyPath: 'id' }).createIndex('date', 'date'); db.createObjectStore('meta', { keyPath: 'key' });
+      db.createObjectStore('goals', { keyPath: 'id' }); db.createObjectStore('goalAdds', { keyPath: 'id' }).createIndex('goalId', 'goalId'); db.createObjectStore('bills', { keyPath: 'id' });
+      db.createObjectStore('income', { keyPath: 'id' }).createIndex('date', 'date'); db.createObjectStore('incomeSources', { keyPath: 'id' });
+      db.createObjectStore('cycles', { keyPath: 'start' }); db.createObjectStore('cycleBudgets', { keyPath: 'key' });
+    };
+    r.onsuccess = () => {
+      const db = r.result;
+      const tx = db.transaction(['categories', 'budgets', 'entries', 'meta', 'goals', 'goalAdds', 'cycles', 'cycleBudgets', 'income'], 'readwrite');
+      tx.objectStore('categories').put({ id: 'v4_c1', name: 'V4 Food', icon: 'utensils', emoji: '🍽️', color: '#3987E5', order: 0, archived: false, createdAt: 1 });
+      tx.objectStore('budgets').put({ month: '${month}', plan: { v4_c1: 500000 } });
+      tx.objectStore('entries').put({ id: 'v4_e1', amount: 44400, categoryId: 'v4_c1', date: '${month}-02', note: 'v4 lunch', createdAt: 2, updatedAt: 2 });
+      tx.objectStore('entries').put({ id: 'v4_e2', amount: 1, categoryId: 'v4_c1', date: '${month}-03', note: '', createdAt: 3, updatedAt: 3 });
+      tx.objectStore('categories').put({ id: 'v4_cc', name: 'CC Payment', icon: 'credit-card', emoji: '', color: '#6B8FD6', order: 1, archived: false, createdAt: 1 });
+      tx.objectStore('entries').put({ id: 'v4_e3', amount: 2500000, categoryId: 'v4_cc', date: '${month}-04', note: 'card bill', createdAt: 4, updatedAt: 4 });
+      tx.objectStore('goals').put({ id: 'v4_g1', name: 'V4 goal', icon: 'target', emoji: '🎯', color: '#4FA9C4', target: 1000000, targetDate: null, monthlyPlan: 0, buckets: [], archived: false, order: 0, createdAt: 4 });
+      tx.objectStore('goalAdds').put({ id: 'v4_a1', goalId: 'v4_g1', amount: 250000, date: '${month}-04', note: '', bucketId: null, createdAt: 5 });
+      tx.objectStore('income').put({ id: 'v4_i1', sourceId: null, source: 'Salary', amount: 9000000, date: '${month}-01', note: '', createdAt: 6 });
+      tx.objectStore('meta').put({ key: 'seeded', value: 1 });
+      tx.objectStore('meta').put({ key: 'goalsSeeded', value: 1 });
+      tx.objectStore('meta').put({ key: 'periodSettings', value: { mode: 'month', nthLast: 3, holidays: ['2026-12-25'], migrationPending: false } });
+      tx.oncomplete = () => { db.close(); ok(); };
+    };
+    r.onerror = () => no(r.error);
+  });
+  return true;
+})()`);
+await send('Page.navigate', { url: BASE });
+await sleep(2500);
+check((await ev(`indexedDB.databases().then((d) => d.find((x) => x.name === 'crux').version)`)) === 5, 'migration from 1.4.0: the database upgraded from version 4 to 5');
+check(await ev(`new Promise((ok) => { const r = indexedDB.open('crux'); r.onsuccess = () => { ok(['snapshots', 'netItems', 'templates', 'instruments', 'people'].every((s) => r.result.objectStoreNames.contains(s))); r.result.close(); }; })`), 'migration from 1.4.0: the snapshots, netItems, templates, instruments and people stores exist (empty)');
+const v4e = (await idb('entries')).sort((a, b) => a.id.localeCompare(b.id));
+check(v4e.map((e) => `${e.id}:${e.amount}:${e.mode}:${e.excluded}`).join() === 'v4_e1:44400:unspecified:false,v4_e2:1:unspecified:false,v4_e3:2500000:unspecified:true' && v4e[0].note === 'v4 lunch', 'migration from 1.4.0: every expense is intact with mode Unspecified; the CC Payment one stops counting');
+check((await idb('categories')).find((c) => c.id === 'v4_cc').countInSpending === false && (await idb('categories')).find((c) => c.id === 'v4_c1').countInSpending === true, 'migration from 1.4.0: CC Payment is set not to count in spending; other categories count');
+check(await ev(`import('./js/store.js').then((s) => import('./js/insights.js').then((i) => i.spendBetween(s.state.entries, '0000-01-01', '9999-12-31').total === 44401))`), 'migration from 1.4.0: the card bill no longer counts in spending totals');
+check((await idb('goalAdds'))[0].amount === 250000 && (await idb('income'))[0].amount === 9000000 && (await idb('budgets'))[0].plan.v4_c1 === 500000, 'migration from 1.4.0: goal adds, income and budgets intact');
+const v4ps = (await idb('meta')).find((m) => m.key === 'periodSettings').value;
+check(v4ps.nthLast === 3 && v4ps.holidays[0] === '2026-12-25', 'migration from 1.4.0: pay-cycle settings are kept');
+check((await idb('snapshots')).length === 0 && (await idb('templates')).length === 0 && (await idb('netItems')).length === 0 && (await idb('instruments')).length === 0 && (await idb('people')).length === 0, 'migration from 1.4.0: no values, items, templates, cards or people are made up');
+await nav('#/goals');
+check((await text('.goal-card')).includes('V4 goal') && !(await ev(`!!document.querySelector('.goal-card .gain')`)), 'migration from 1.4.0: a goal with no value yet shows what was put in, and no gain line');
+check(JSON.stringify(await vaneSnapshot()) === JSON.stringify(vaneBefore), 'VANE’s data is still untouched after the 1.4.0 upgrade');
 
 check(failed.length === 0, `no failed requests${failed.length ? `: ${failed.slice(0, 3).join(', ')}` : ''}`);
 const outside = requests.filter((u) => /^https?:/.test(u) && !u.startsWith(BASE) && !u.startsWith(`${ORIGIN}/VANE/`));

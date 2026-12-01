@@ -3,7 +3,9 @@ import { h, icon, toast, confirmDialog, sheet } from '../ui.js';
 import { todayYmd } from '../dates.js';
 import { parseBackup, backupFileName, daysSince } from '../backup.js';
 import { APP_VERSION } from '../version.js';
-import { state, exportData, markExported, importData, eraseAll, resetToStarter } from '../store.js';
+import { state, exportData, markExported, importData, eraseAll, resetToStarter, dataCounts, saveInstrument, setInstrumentArchived } from '../store.js';
+import { MODES, modeInfo, nameProblem } from '../modes.js';
+import { exportCsvs, zip } from '../csv.js';
 import { SEED_CATEGORIES, SEED_GOALS } from '../seed.js';
 import { install, promptInstall, installHelp, isStandalone, isIOS, checkForUpdate, isPersisted, requestPersistence } from '../pwa.js';
 import { go, refresh } from '../router.js';
@@ -25,25 +27,57 @@ export async function doExport({ passphrase } = {}) {
   const json = passphrase ? `${JSON.stringify(await encryptBackup(plain, passphrase), null, 2)}\n` : plain;
   const name = passphrase ? backupFileName(todayYmd()).replace(/\.json$/, '-encrypted.json') : backupFileName(todayYmd());
   const file = new File([json], name, { type: 'application/json' });
+  if (!(await deliver(file))) return false;
+  await markExported();
+  toast(`Exported ${state.entries.length} expenses${passphrase ? ', encrypted' : ''}`);
+  return true;
+}
+
+/** Hand a file to the user: the share sheet on iPhone, a download elsewhere. False when the share sheet was cancelled. */
+async function deliver(file) {
   // iPhone: the share sheet ("Save to Files") is the dependable way out of an installed web app.
   if (isIOS() && navigator.canShare?.({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: name });
+      await navigator.share({ files: [file], title: file.name });
     } catch (e) {
       if (e.name === 'AbortError') return false;
       throw e;
     }
   } else {
     const url = URL.createObjectURL(file);
-    const a = h('a', { href: url, download: name, class: 'sr-only' });
+    const a = h('a', { href: url, download: file.name, class: 'sr-only' });
     document.body.append(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
-  await markExported();
-  toast(`Exported ${state.entries.length} expenses${passphrase ? ', encrypted' : ''}`);
   return true;
+}
+
+const CSV_FILES = [
+  ['expenses.csv', 'Expenses'],
+  ['income.csv', 'Income'],
+  ['goal_adds.csv', 'Goal adds'],
+  ['value_snapshots.csv', 'Goal values'],
+  ['bills.csv', 'Bills'],
+];
+
+/** CSV export: all five files in one ZIP, or one file. Plain text for spreadsheets; not a backup (Import reads JSON). */
+async function doCsv(which) {
+  const files = exportCsvs(state);
+  const day = todayYmd();
+  const ok = which
+    ? await deliver(new File([files[which]], `crux-${which.replace('.csv', '')}-${day}.csv`, { type: 'text/csv' }))
+    : await deliver(new File([zip(files, new Date())], `crux-csv-${day}.zip`, { type: 'application/zip' }));
+  if (ok) toast(which ? `Exported ${which}` : 'Exported 5 CSV files as a ZIP');
+}
+
+const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+/** "4 goal values, 1 net-worth item and 2 templates", or '' when there are none. */
+function valuesText(c) {
+  const parts = [c.snapshots ? plural(c.snapshots, 'goal value') : '', c.netItems ? plural(c.netItems, 'net-worth item') : '', c.templates ? plural(c.templates, 'template') : '',
+    c.instruments ? plural(c.instruments, 'payment method') : '', c.people ? plural(c.people, 'person', 'people') : ''].filter(Boolean);
+  return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
 /** Ask for a new passphrase (twice) and export an encrypted backup. */
@@ -156,7 +190,8 @@ async function doImport(fileInput) {
   const c = r.counts;
   const n = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
   const list = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`);
-  const inFile = [`${n(c.entries, 'expense')} in ${n(c.categories, 'category', 'categories')}`, ...(r.hasGoalData ? [`${n(c.goals, 'goal')} with ${n(c.goalAdds, 'entry', 'entries')}`, n(c.bills, 'bill')] : []), ...(r.hasIncomeData ? [n(c.income, 'income entry', 'income entries'), n(c.incomeSources, 'recurring income source')] : [])];
+  const inFile = [`${n(c.entries, 'expense')} in ${n(c.categories, 'category', 'categories')}`, ...(r.hasGoalData ? [`${n(c.goals, 'goal')} with ${n(c.goalAdds, 'entry', 'entries')}`, n(c.bills, 'bill')] : []), ...(r.hasIncomeData ? [n(c.income, 'income entry', 'income entries'), n(c.incomeSources, 'recurring income source')] : []), ...(r.hasValueData && valuesText(c) ? [valuesText(c)] : [])];
+  const valuesHere = valuesText(dataCounts());
   const here = [`${n(state.entries.length, 'expense')} and ${n(state.categories.length, 'category', 'categories')}`, ...(r.hasGoalData ? [`${n(state.goals.length, 'goal')} with ${n(state.goalAdds.length, 'entry', 'entries')}`, n(state.bills.length, 'bill')] : []), ...(r.hasIncomeData ? [n(state.income.length, 'income entry', 'income entries'), n(state.incomeSources.length, 'recurring income source')] : [])];
   const kept = [...(r.hasGoalData ? [] : [`${n(state.goals.length, 'goal')} (${n(state.goalAdds.length, 'entry', 'entries')})`, n(state.bills.length, 'bill')]), ...(r.hasIncomeData ? [] : [n(state.income.length, 'income entry', 'income entries'), n(state.incomeSources.length, 'recurring income source')])];
   const missing = [...(r.hasGoalData ? [] : ['goals or bills']), ...(r.hasIncomeData ? [] : ['income'])];
@@ -166,13 +201,14 @@ async function doImport(fileInput) {
       `The backup from ${when} has ${list(inFile)}.`,
       `It will replace everything here now: ${list(here)}. This can’t be undone.`,
       kept.length ? `This file is from an older version and has no ${missing.join(' or ')}, so your ${list(kept)} here are kept as they are.` : null,
+      !r.hasValueData && valuesHere ? `It has no goal values, net-worth items, templates, payment methods or people, so your ${valuesHere} here are kept (any linked to a goal or category the file doesn’t have are dropped). Its expenses come in with payment mode “Unspecified”.` : null,
       state.entries.length || state.goals.length || state.bills.length || state.income.length ? 'If you’re not sure, cancel and export first.' : null,
     ].filter(Boolean),
     ok: 'Replace', danger: true,
   });
   if (!ok) return;
-  await importData(r.data, { keepGoalData: !r.hasGoalData, keepIncomeData: !r.hasIncomeData });
-  toast(`Imported ${c.entries} expenses` + (r.hasGoalData ? `, ${c.goals} goals and ${c.bills} bills` : '') + (r.hasIncomeData ? `, ${c.income} income entries` : ''));
+  await importData(r.data, { keepGoalData: !r.hasGoalData, keepIncomeData: !r.hasIncomeData, hasValueData: r.hasValueData });
+  toast(`Imported ${c.entries} expenses` + (r.hasGoalData ? `, ${c.goals} goals and ${c.bills} bills` : '') + (r.hasIncomeData ? `, ${c.income} income entries` : '') + (r.hasValueData && c.snapshots ? `, ${c.snapshots} goal values` : ''));
   go('#/');
 }
 
@@ -187,7 +223,7 @@ function resetDialog() {
       },
     }, icon('download'), 'Export a backup first');
     return h('div', { class: 'sheet-body' },
-      h('p', { class: 'muted', id: 'reset-text' }, `This deletes all ${state.entries.length} expenses, every budget, all your categories, ${state.goals.length} goals (with ${state.goalAdds.length} entries), ${state.bills.length} bills, ${state.income.length} income entries and ${state.incomeSources.length} recurring income sources on this device, and puts back the ${SEED_CATEGORIES.length} starter categories with ₹0 budgets and the ${SEED_GOALS.length} starter goals with ₹0 targets.`),
+      h('p', { class: 'muted', id: 'reset-text' }, `This deletes all ${state.entries.length} expenses, every budget, all your categories, ${state.goals.length} goals (with ${state.goalAdds.length} entries), ${state.bills.length} bills, ${state.income.length} income entries${valuesText(dataCounts()) ? `, ${valuesText(dataCounts())}` : ''} and ${state.incomeSources.length} recurring income sources on this device, and puts back the ${SEED_CATEGORIES.length} starter categories with ₹0 budgets and the ${SEED_GOALS.length} starter goals with ₹0 targets.`),
       h('p', { class: 'muted' }, 'Only CRUX’s own data is deleted; nothing else on this site is touched. It can’t be undone, so export a backup first if you might want your data back.'),
       status,
       exportBtn,
@@ -240,6 +276,20 @@ export function render({ query }) {
       h('p', { class: 'muted small' }, 'Import shows what’s in the file and asks before replacing anything. Encrypted backups ask for their passphrase first.'),
       fileInput),
 
+    paymentCard(),
+
+    h('section', { class: 'card', 'aria-labelledby': 'h-people' },
+      h('a', { class: 'setting-link', href: '#/people', id: 'people-link' }, icon('users'),
+        h('span', { class: 'grow' }, h('strong', { class: 'block' }, 'People'), h('span', { class: 'muted small', id: 'h-people' }, `${state.people.filter((p) => !p.archived).length} in your list · names for lending and more`)),
+        icon('right', 'ic chev'))),
+
+    h('section', { class: 'card', 'aria-labelledby': 'h-csv' },
+      h('h2', { id: 'h-csv' }, 'Spreadsheet (CSV)'),
+      h('p', { class: 'muted' }, 'Your expenses, income, goal adds, goal values and bills as CSV files for a spreadsheet. Dates are YYYY-MM-DD and amounts are in rupees. CSV files are for reading, not a backup: Import needs the Export file above.'),
+      h('button', { class: 'btn btn-wide', type: 'button', id: 'csv-zip', onclick: () => doCsv(null).catch((e) => toast(`Export failed: ${e.message}`)) }, icon('download'), 'Export all as ZIP'),
+      h('div', { class: 'chips', role: 'group', 'aria-label': 'Export one CSV file' },
+        CSV_FILES.map(([file, label]) => h('button', { class: 'chip chip-small', type: 'button', 'data-csv': file, onclick: () => doCsv(file).catch((e) => toast(`Export failed: ${e.message}`)) }, label)))),
+
     budgetPeriodCard(),
 
     h('section', { class: 'card', 'aria-labelledby': 'h-security' },
@@ -282,16 +332,16 @@ export function render({ query }) {
 
     h('section', { class: 'card danger-zone' },
       h('h2', {}, 'Reset to starter categories'),
-      h('p', { class: 'muted' }, `Deletes your expenses, budgets, categories, goals, bills and income, then restores the ${SEED_CATEGORIES.length} starter categories at ₹0 and the ${SEED_GOALS.length} starter goals. Export a backup first.`),
+      h('p', { class: 'muted' }, `Deletes your expenses, budgets, categories, goals and their values, net-worth items, templates, bills and income, then restores the ${SEED_CATEGORIES.length} starter categories at ₹0 and the ${SEED_GOALS.length} starter goals. Export a backup first.`),
       h('button', { class: 'btn btn-ghost-danger', type: 'button', id: 'reset-btn', onclick: resetDialog }, icon('refresh'), 'Reset to starter categories')),
 
     h('section', { class: 'card danger-zone' },
       h('h2', {}, 'Erase everything'),
-      h('p', { class: 'muted' }, 'Deletes every category, budget, expense, goal, bill and income on this device, and doesn’t put anything back.'),
+      h('p', { class: 'muted' }, 'Deletes every category, budget, expense, template, goal and goal value, net-worth item, bill and income on this device, and doesn’t put anything back.'),
       h('button', {
         class: 'btn btn-ghost-danger', type: 'button',
         onclick: async () => {
-          const ok = await confirmDialog({ title: 'Erase all data?', body: [`${state.entries.length} expenses, ${state.categories.length} categories, ${state.goals.length} goals (${state.goalAdds.length} entries), ${state.bills.length} bills, ${state.income.length} income entries and ${state.incomeSources.length} recurring income sources will be deleted from this device.`, 'Only CRUX’s own data is deleted. This can’t be undone. Export first if you might want them back.', lockEnabled() ? 'App lock will be turned off too.' : null].filter(Boolean), ok: 'Erase everything', danger: true });
+          const ok = await confirmDialog({ title: 'Erase all data?', body: [`${state.entries.length} expenses, ${state.categories.length} categories, ${state.goals.length} goals (${state.goalAdds.length} entries), ${state.bills.length} bills, ${state.income.length} income entries${valuesText(dataCounts()) ? `, ${valuesText(dataCounts())}` : ''} and ${state.incomeSources.length} recurring income sources will be deleted from this device.`, 'Only CRUX’s own data is deleted. This can’t be undone. Export first if you might want them back.', lockEnabled() ? 'App lock will be turned off too.' : null].filter(Boolean), ok: 'Erase everything', danger: true });
           if (!ok) return;
           await eraseAll();
           await loadLock(); // erase also turns the app lock off
@@ -354,4 +404,57 @@ function budgetPeriodCard() {
       h('button', { class: 'btn btn-wide', type: 'button', id: 'see-cycles', onclick: () => cyclePicker({ onPick: (k) => go(`#/history?m=${k}`) }) }, icon('calendar-clock'), 'See and edit cycles'),
       h('p', { class: 'muted small' }, 'Changing the rule or holidays only affects expected dates. Cycles that have started keep their dates.'),
     ] : h('p', { class: 'muted small' }, 'Budgets, totals and comparisons follow calendar months.'));
+}
+
+/**
+ * Settings → Payment methods: optional nicknames for cards and accounts, each with a mode. A mode with two or more
+ * shows a second small selector on Add. Only a nickname is kept: anything with 12 or more digits is refused.
+ */
+function paymentCard() {
+  const active = state.instruments.filter((x) => !x.archived);
+  const archived = state.instruments.filter((x) => x.archived);
+  return h('section', { class: 'card', 'aria-labelledby': 'h-pay' },
+    h('h2', { id: 'h-pay' }, 'Payment methods'),
+    h('p', { class: 'muted' }, 'Optional names for your cards and accounts, such as “Credit card 1”. With two or more for a mode, Add asks which one. Only the nickname is kept, never a card number.'),
+    active.length ? h('ul', { class: 'plain-list', id: 'inst-list' }, active.map((x) => h('li', { class: 'plain-row' },
+      icon(modeInfo(x.mode).icon, 'ic'), h('span', { class: 'grow' }, h('span', { class: 'block strong' }, x.name), h('span', { class: 'muted small' }, modeInfo(x.mode).label)),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': `Edit ${x.name}`, onclick: () => instrumentSheet(x) }, icon('edit'))))) : null,
+    h('button', { class: 'btn btn-wide', type: 'button', id: 'inst-add', onclick: () => instrumentSheet(null) }, icon('plus'), 'Add a card or account'),
+    archived.length ? h('details', { class: 'archived' }, h('summary', {}, `Archived (${archived.length})`),
+      h('ul', { class: 'plain-list' }, archived.map((x) => h('li', { class: 'plain-row' }, h('span', { class: 'grow' }, `${x.name} · ${modeInfo(x.mode).label}`),
+        h('button', { class: 'btn btn-small', type: 'button', onclick: async () => { await setInstrumentArchived(x.id, false); refresh(); toast(`${x.name} is back`); } }, 'Restore'))))) : null);
+}
+
+function instrumentSheet(x) {
+  let mode = x?.mode ?? 'credit';
+  sheet(x ? 'Edit card or account' : 'Add a card or account', (close) => {
+    const err = h('p', { class: 'form-error', role: 'alert', id: 'inst-err' });
+    const nameIn = h('input', { class: 'input', id: 'inst-name', maxlength: '40', autocomplete: 'off', placeholder: 'Nickname, e.g. Credit card 1', value: x?.name ?? '', autofocus: true, 'aria-label': 'Nickname', oninput: () => { err.textContent = ''; } });
+    const modes = h('div', { class: 'mode-row', role: 'radiogroup', 'aria-label': 'Mode', id: 'inst-mode' });
+    const draw = () => modes.replaceChildren(...MODES.map((m) => h('button', {
+      class: 'chip chip-small mode-chip', type: 'button', role: 'radio', 'aria-checked': String(m.id === mode), 'aria-label': m.label, dataset: { mode: m.id },
+      onclick: () => { mode = m.id; draw(); },
+    }, icon(m.icon, 'ic ic-sm'), h('span', {}, m.short))));
+    draw();
+    const save = async () => {
+      const bad = nameProblem(nameIn.value, { what: 'nickname' });
+      if (bad) { err.textContent = bad; nameIn.focus(); return; }
+      try {
+        const saved = await saveInstrument({ id: x?.id, name: nameIn.value, mode });
+        close();
+        refresh();
+        toast(`${x ? 'Saved' : 'Added'} ${saved.name} (${modeInfo(saved.mode).label})`);
+      } catch (e) { err.textContent = e.message; }
+    };
+    return h('form', { class: 'sheet-body', novalidate: true, onsubmit: (e) => { e.preventDefault(); save(); } },
+      nameIn, modes, err,
+      h('p', { class: 'muted small' }, 'Don’t type card or account numbers: a name you’ll recognise is all CRUX needs.'),
+      h('button', { class: 'btn btn-primary btn-big', type: 'submit', id: 'inst-save' }, icon('check'), x ? 'Save' : 'Add'),
+      x ? h('button', { class: 'btn btn-ghost-danger', type: 'button', id: 'inst-archive', onclick: async () => {
+        await setInstrumentArchived(x.id, true);
+        close();
+        refresh();
+        toast(`${x.name} archived: expenses keep it`, { action: 'Undo', onAction: async () => { await setInstrumentArchived(x.id, false); refresh(); } });
+      } }, icon('archive'), 'Archive') : null);
+  });
 }

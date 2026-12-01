@@ -1,7 +1,7 @@
 // Offline-first service worker (same pattern as VANE): precache the whole app, serve it from the cache,
 // swap versions atomically. Bump VERSION on every release, together with APP_VERSION in js/version.js
 // (a test checks they match). The cache name changes with it, so every installed copy re-downloads the app.
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const PREFIX = 'crux-';
 const CACHE = `${PREFIX}${VERSION}`;
 
@@ -16,6 +16,7 @@ const ASSETS = [
   './js/brand.js',
   './js/bills.js',
   './js/color.js',
+  './js/csv.js',
   './js/cycles.js',
   './js/budget.js',
   './js/dates.js',
@@ -25,6 +26,7 @@ const ASSETS = [
   './js/income.js',
   './js/insights.js',
   './js/lock.js',
+  './js/modes.js',
   './js/money.js',
   './js/periods.js',
   './js/pwa.js',
@@ -34,7 +36,9 @@ const ASSETS = [
   './js/store.js',
   './js/theme.js',
   './js/ui.js',
+  './js/values.js',
   './js/version.js',
+  './js/yearly.js',
   './js/views/add.js',
   './js/views/billflow.js',
   './js/views/bills.js',
@@ -46,9 +50,12 @@ const ASSETS = [
   './js/views/income.js',
   './js/views/insights.js',
   './js/views/month.js',
+  './js/views/networth.js',
+  './js/views/people.js',
   './js/views/picker.js',
   './js/views/plan.js',
   './js/views/settings.js',
+  './js/views/year.js',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
